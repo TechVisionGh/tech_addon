@@ -637,22 +637,31 @@ def whatsapp_root(focus):
     return None, None
 
 
-def search_pane(start, budget, *, max_depth=6):
-    """Shallow breadth first search of one panel for the conversation pane."""
-    queue = [(start, 0)]
-    fallback = None
+CHAT_LIST_IDS = {"side", "pane-side"}
+
+
+def search_pane(starts, budget, *, max_depth=5):
+    """Breadth first search of one or more panels for the conversation pane.
+
+    Panels are searched together, level by level, so a shallow pane is found
+    before deep, busy panels are read. The first pass only checks the cheap
+    "main" marker; the slower header and footer test runs afterwards.
+    """
+    if not isinstance(starts, (list, tuple)):
+        starts = [starts]
+    queue = [(node, 0) for node in starts]
+    shallow = []
     while queue and budget.available():
         node, depth = queue.pop(0)
         budget.take()
         attrs = attributes(node)
-        if attrs.get("id") in {"side", "pane-side"} or node.role == getattr(Role, "TABLE", None):
+        # WhatsApp names the conversation pane "main".
+        if attrs.get("id") == "main" or attrs.get("tag") == "main":
+            return node
+        if attrs.get("id") in CHAT_LIST_IDS or node.role == getattr(Role, "TABLE", None):
             continue  # The chat list never holds the conversation.
-        if direct_header(node) is not None:
-            if is_main_pane(node):
-                return node
-            # Only the open conversation has a message box footer under its header.
-            if fallback is None and has_footer_child(node):
-                fallback = node
+        if depth <= 3:
+            shallow.append(node)
         if depth < max_depth:
             child = node.firstChild
             for _ in range(30):
@@ -660,39 +669,57 @@ def search_pane(start, budget, *, max_depth=6):
                     break
                 queue.append((child, depth + 1))
                 child = child.next
-    return fallback
+    for node in shallow:
+        if not budget.available():
+            break
+        budget.take()
+        if direct_header(node) is not None and (
+                getattr(node, "landmark", None) == "main" or has_footer_child(node)):
+            # Only the open conversation has a message box footer under its header.
+            return node
+    return None
 
 
 def find_conversation(focus, budget=None):
     """Locate the open chat from anywhere in WhatsApp, such as the chat list.
 
-    The conversation sits beside the chat list, so the panels next to each
-    ancestor of focus are searched first, nearest first. Returns the same
-    (host, context key, pane) shape as context().
+    The conversation sits beside the chat list. Levels inside the chat list
+    are skipped, then the panels beside each higher level are searched,
+    nearest first. Returns the same (host, context key, pane) shape as
+    context().
     """
     host, root = whatsapp_root(focus)
     if root is None or not identity(root):
         return None
     budget = budget or ScanBudget(0.25, 900)
-    pane = None
+    chain = []
     for node in ancestors(focus):
-        if same_node(node, root) or node.role == Role.DOCUMENT or not budget.available():
+        if same_node(node, root) or node.role == Role.DOCUMENT:
+            break
+        chain.append(node)
+    # Start at the chat list's outer panel, so no chat rows are searched.
+    start = next((index for index, node in enumerate(chain)
+                  if attributes(node).get("id") == "side"), 0)
+    pane = None
+    for node in chain[start:]:
+        if not budget.available():
             break
         parent = node.parent
         if parent is None:
             break
+        panels = []
         sibling = parent.firstChild
         for _ in range(30):
-            if sibling is None or pane is not None:
+            if sibling is None:
                 break
             if not same_node(sibling, node):
-                # Each panel gets its own share so one large panel cannot
-                # use up the whole search.
-                pane = search_pane(sibling, budget.part(150, 0.06))
+                panels.append(sibling)
             sibling = sibling.next
+        if panels:
+            pane = search_pane(panels, budget.part(400, budget.end - monotonic()))
         if pane is not None:
             break
-    if pane is None:
+    if pane is None and budget.available():
         pane = search_pane(root, budget, max_depth=14)
     if pane is None:
         return None
@@ -702,22 +729,34 @@ def find_conversation(focus, budget=None):
     return host, (root.windowHandle, identity(root), path), pane
 
 
+def anchor_message(anchor):
+    sample = desktop_sample(anchor, background=True, latest_only=True)
+    if sample and sample[1]:
+        return sample[1][-1]
+    return None
+
+
 def latest_message(focus, anchor=None):
-    """Return (status, message). status: ok, no_whatsapp, no_chat or unreadable."""
+    """Return (status, message). status: ok, no_whatsapp, no_chat or unreadable.
+
+    Pressed on request, so the search may take longer than automatic checks.
+    """
     try:
         active = context(focus)
         if active is not None and not active[0].startswith("whatsapp."):
             active = None
+        in_whatsapp = whatsapp_root(focus)[1] is not None
+        if active is None and anchor is not None and (
+                not in_whatsapp or getattr(anchor[2], "windowHandle", None) == getattr(focus, "windowHandle", None)):
+            # The chat used last, found while focus was in it, is the fastest
+            # and most reliable route from the chat list or another app.
+            message = anchor_message(anchor)
+            if message is not None:
+                return "ok", message
+        if active is None and in_whatsapp:
+            active = find_conversation(focus, ScanBudget(1.0, 3000))
         if active is None:
-            active = find_conversation(focus)
-        if active is None and whatsapp_root(focus)[1] is None and anchor is not None:
-            # Focus is in another app: use the WhatsApp Desktop chat seen last.
-            sample = desktop_sample(anchor, background=True, latest_only=True)
-            if sample and sample[1]:
-                return "ok", sample[1][-1]
-            return ("unreadable" if sample is not None else "no_whatsapp"), None
-        if active is None:
-            return ("no_chat" if whatsapp_root(focus)[1] is not None else "no_whatsapp"), None
+            return ("no_chat" if in_whatsapp else "no_whatsapp"), None
         host, context_key, pane = active
         snapshot = whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=True)
         if snapshot and snapshot[1]:
@@ -848,6 +887,23 @@ def structure_report(focus, *, budget=None):
                                      + f" header={direct_header(sibling) is not None}"
                                      + f" footer={has_footer_child(sibling)}")
                     sibling = sibling.next
+            lines.append("deep search for the conversation:")
+            host_name, root = whatsapp_root(focus)
+            found = None
+            if root is not None:
+                for node in ScanBudget(2.0, 6000).walk(
+                        root, skip=lambda n: attributes(n).get("id") in CHAT_LIST_IDS):
+                    attrs = attributes(node)
+                    if attrs.get("id") == "main" or attrs.get("tag") == "main" or (
+                            direct_header(node) is not None and has_footer_child(node)):
+                        found = node
+                        break
+            if found is None:
+                lines.append("  none found: no chat seems to be open")
+            else:
+                path = [found, *list(ancestors(found.parent))[:10]]
+                for depth, node in enumerate(path):
+                    lines.append(f"  up {depth}: " + report_line(node, 0))
             return "\n".join(lines)
         host, _context_key, pane = active
         desktop = host == "whatsapp.desktop"

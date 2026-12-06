@@ -107,6 +107,9 @@ def target_in(container, budget, *, picker=False, preview=False, focused_kind=""
 
 
 VIEWER_LABEL = re.compile(r"\b(?:media viewer|photo viewer|image viewer|photo preview|image preview)\b", re.IGNORECASE)
+SECTION_VIEWER = re.compile(
+    r"\breply\b.*\breact\b.*\bforward\b.*\bmenu\b", re.IGNORECASE
+)
 VIEWER_TOOLS = re.compile(r"^(?:zoom(?: in| out)?|download|next (?:image|photo)|previous (?:image|photo))$", re.IGNORECASE)
 
 
@@ -179,6 +182,10 @@ def selection(focus, *, latest=False):
         if kind:
             return target_in(focus, budget, focused_kind=kind)
         if focus.role == Role.SECTION and len(chain) > 1:
+            if (active is None and browser.is_desktop(focus)
+                    and SECTION_VIEWER.search(" ".join(browser.label(focus).split()))):
+                target = target_in(focus, budget.part(140, 0.10), preview=True)
+                return target or Target(None, "image", preview=True)
             # Some WhatsApp accessibility overlays are siblings of the
             # conversation pane. Inspect just the focused section for a
             # unique, explicitly named media control.

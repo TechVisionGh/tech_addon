@@ -285,6 +285,24 @@ class GridTests(unittest.TestCase):
         layers[1].location = SimpleNamespace(left=80, top=60, width=220, height=140)
         self.assertTrue(browser.same_node(media.selection(button).obj, button))
 
+    def test_desktop_section_viewer_selects_only_its_visible_graphic(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        image = Node(Role.GRAPHIC, attrs={"tag": "img"})
+        image.location = SimpleNamespace(width=432, height=280)
+        pane = Node(Role.SECTION, "Today 03:25 message Reply React Forward Menu", children=[
+            Node(children=[Node(children=[Node(children=[image])]),
+                           Node(Role.TABLECELL, "Caption")]),
+        ])
+        Node(Role.DOCUMENT, children=[Node(children=[pane])])
+        self.assertIsNone(browser.context(pane))
+        target = media.selection(pane)
+        self.assertTrue(target.preview)
+        self.assertTrue(browser.same_node(target.obj, image))
+        pane.name = "Today 03:25 message View once Reply React Forward Menu"
+        self.assertIsNone(media.selection(pane))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

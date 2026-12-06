@@ -52,7 +52,7 @@ def target_in(container, budget, *, picker=False):
     kind, _sender = browser.exposed_media(row_label, [browser.label(node)], [])
     if not kind and browser.marked_desktop_row(container):
         return None
-    if not kind and container is not node and not picker:
+    if not kind and not browser.same_node(container, node) and not picker:
         return None
     return Target(node, kind or ("sticker" if picker else "image"), description)
 

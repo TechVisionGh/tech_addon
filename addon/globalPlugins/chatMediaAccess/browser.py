@@ -27,6 +27,17 @@ def identity(obj):
     return getattr(getattr(obj, "IAccessibleObject", None), "uniqueID", None)
 
 
+def same_node(first, second):
+    """NVDA returns a fresh object each time, so compare by accessible identity."""
+    if first is second:
+        return True
+    if first is None or second is None:
+        return False
+    key = identity(first)
+    return (key is not None and key == identity(second)
+            and getattr(first, "windowHandle", None) == getattr(second, "windowHandle", None))
+
+
 def siblings(obj, *, reverse=False):
     for _ in range(40):
         if obj is None:
@@ -271,7 +282,7 @@ def voice_labels(row, budget):
     controls = []
     text = []
     for node in budget.walk(row):
-        if node is row:
+        if same_node(node, row):
             continue
         if node.role == Role.BUTTON:
             controls.append(label(node))
@@ -394,7 +405,7 @@ def whatsapp_header(header, budget):
         status = node_activity(node)
         if status and (activity is None or status[1]):
             activity = status
-        if node is header or not title_candidate(name):
+        if same_node(node, header) or not title_candidate(name):
             continue
         if not title and node.role in {Role.STATICTEXT, Role.HEADING}:
             title = name
@@ -467,8 +478,8 @@ def grid_scan(row, budget):
     """Read a grid row in one walk: text, buttons, leaf labels and direction."""
     lines, controls, texts = [], [], []
     direction = None
-    for node in budget.walk(row, skip=lambda n: n is not row and n.role in {Role.EDITABLETEXT, Role.TOOLBAR}):
-        if node is row:
+    for node in budget.walk(row, skip=lambda n: not same_node(n, row) and n.role in {Role.EDITABLETEXT, Role.TOOLBAR}):
+        if same_node(node, row):
             continue
         if direction is None:
             direction = whatsapp_direction(attributes(node))
@@ -634,7 +645,7 @@ def search_pane(start, budget, *, max_depth=6):
         node, depth = queue.pop(0)
         budget.take()
         attrs = attributes(node)
-        if attrs.get("id") == "side":
+        if attrs.get("id") in {"side", "pane-side"} or node.role == getattr(Role, "TABLE", None):
             continue  # The chat list never holds the conversation.
         if direct_header(node) is not None:
             if is_main_pane(node):
@@ -665,7 +676,7 @@ def find_conversation(focus, budget=None):
     budget = budget or ScanBudget(0.25, 900)
     pane = None
     for node in ancestors(focus):
-        if node is root or node.role == Role.DOCUMENT or not budget.available():
+        if same_node(node, root) or node.role == Role.DOCUMENT or not budget.available():
             break
         parent = node.parent
         if parent is None:
@@ -674,8 +685,10 @@ def find_conversation(focus, budget=None):
         for _ in range(30):
             if sibling is None or pane is not None:
                 break
-            if sibling is not node:
-                pane = search_pane(sibling, budget)
+            if not same_node(sibling, node):
+                # Each panel gets its own share so one large panel cannot
+                # use up the whole search.
+                pane = search_pane(sibling, budget.part(150, 0.06))
             sibling = sibling.next
         if pane is not None:
             break
@@ -807,7 +820,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
     depths = {identity(root): 0}
     for node in budget.walk(root):
         parent = getattr(node, "parent", None)
-        depth = 0 if node is root else depths.get(identity(parent), 0) + 1
+        depth = 0 if same_node(node, root) else depths.get(identity(parent), 0) + 1
         depths[identity(node)] = depth
         if depth <= max_depth:
             lines.append(report_line(node, depth))
@@ -830,7 +843,7 @@ def structure_report(focus, *, budget=None):
                 for _ in range(8):
                     if sibling is None:
                         break
-                    if sibling is not node:
+                    if not same_node(sibling, node):
                         lines.append("  beside: " + report_line(sibling, 0)
                                      + f" header={direct_header(sibling) is not None}"
                                      + f" footer={has_footer_child(sibling)}")

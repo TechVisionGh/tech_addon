@@ -265,6 +265,26 @@ class GridTests(unittest.TestCase):
         self.assertNotIn("Private", trace)
         self.assertNotIn("Caption", trace)
 
+    def test_focused_picture_button_keeps_three_layers_inside_selected_media(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        layers = [Node(Role.GRAPHIC, attrs={"tag": "img"}) for _ in range(3)]
+        for layer in layers:
+            layer.location = SimpleNamespace(left=75, top=55, width=232, height=150)
+        button = Node(Role.BUTTON, "Expand picture", children=[
+            Node(children=[Node(children=[layer]) for layer in layers]),
+        ])
+        button.location = SimpleNamespace(left=70, top=50, width=242, height=160)
+        row = Node(Role.LISTITEM, "Ama Image Image 03:25",
+                   {"class": "focusable-list-item"}, children=[Node(children=[button])])
+        Node(Role.DOCUMENT, children=[Node(children=[row])])
+        target = media.selection(button)
+        self.assertEqual(target.kind, "image")
+        self.assertTrue(browser.same_node(target.obj, layers[0]))
+        layers[1].location = SimpleNamespace(left=80, top=60, width=220, height=140)
+        self.assertTrue(browser.same_node(media.selection(button).obj, button))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

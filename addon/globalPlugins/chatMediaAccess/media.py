@@ -25,14 +25,14 @@ class Target:
     preview: bool = False
 
 
-def target_in(container, budget, *, picker=False, preview=False):
+def target_in(container, budget, *, picker=False, preview=False, focused_kind=""):
     # Keep captures away from the text around the media. Require a
     # unique graphic after excluding obvious profile pictures and icons.
     row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
     if RESTRICTED.search(row_label):
         return None
     row_kind, _ = browser.exposed_media(row_label, [], [])
-    candidates = []
+    candidates = {}
     unnamed_tiles = {}
     row_bounds = getattr(container, "location", None) if row_kind else None
     controls = []
@@ -60,7 +60,11 @@ def target_in(container, budget, *, picker=False, preview=False):
         if any(word in hint for word in ("profile picture", "avatar", "emoji")):
             continue
         location = node.location
-        if not location or location.width < 40 or location.height < 40:
+        states = getattr(node, "states", ())
+        hidden = any(state is not None and state in states for state in (
+            getattr(State, "INVISIBLE", None), getattr(State, "OFFSCREEN", None),
+        ))
+        if hidden or not location or location.width < 40 or location.height < 40:
             continue
         if button:
             # WhatsApp can expose the whole thumbnail as a focusable button.
@@ -69,20 +73,32 @@ def target_in(container, budget, *, picker=False, preview=False):
                 controls.append((node, browser.MEDIA_KIND[button[1].lower()]))
         if graphic:
             description = name if name.lower() not in GENERIC else ""
-            candidates.append((node, description))
+            # Screen coordinates are what the capture uses. Placeholder
+            # layers can be separate accessible objects with identical bounds.
+            rectangle = (getattr(location, "left", None), getattr(location, "top", None),
+                         location.width, location.height)
+            if None in rectangle:
+                rectangle = (*rectangle, browser.identity(node))
+            if rectangle not in candidates or description:
+                candidates[rectangle] = (node, description)
     if not candidates and len(controls) == 1:
         node, kind = controls[0]
         return Target(node, kind)
     if len(candidates) != 1:
+        if focused_kind and candidates and budget.available():
+            bounds = getattr(container, "location", None)
+            if bounds and min(bounds.width, bounds.height) >= 64:
+                return Target(container, focused_kind)
         if row_kind and budget.available() and len(unnamed_tiles) == 1 and not candidates and not controls:
             return Target(next(iter(unnamed_tiles.values())), row_kind)
         # Report recognition separately when no safe crop is available.
-        return Target(None, row_kind) if row_kind else None
-    node, description = candidates[0]
+        return Target(None, focused_kind or row_kind) if focused_kind or row_kind else None
+    node, description = next(iter(candidates.values()))
     # The capture requires positive identification as chat artwork.
     kind, _sender = browser.exposed_media(
         row_label, [browser.label(node), *(browser.label(button) for button, _ in controls)], [],
     )
+    kind = kind or focused_kind
     if not kind and browser.marked_desktop_row(container):
         return None
     if not kind and not browser.same_node(container, node) and not (picker or preview):
@@ -118,6 +134,19 @@ def viewer_target(chain, budget):
     return None
 
 
+FOCUSED_MEDIA_LABEL = re.compile(r"\b(?:picture|photo|image|sticker|gif)$", re.IGNORECASE)
+
+
+def focused_media_kind(chain):
+    focus = chain[0]
+    if focus.role != Role.BUTTON or not FOCUSED_MEDIA_LABEL.search(browser.label(focus)):
+        return ""
+    for row in chain[1:]:
+        if browser.marked_desktop_row(row):
+            return browser.exposed_media(browser.label(row), [], [])[0]
+    return ""
+
+
 def selection(focus, *, latest=False):
     try:
         active = browser.context(focus)
@@ -145,7 +174,10 @@ def selection(focus, *, latest=False):
                     if target is not None:
                         return target
             return None
-        chain = chain[:6]
+        chain = chain[:8]
+        kind = focused_media_kind(chain)
+        if kind:
+            return target_in(focus, budget, focused_kind=kind)
         if focus.role == Role.SECTION and len(chain) > 1:
             # Some WhatsApp accessibility overlays are siblings of the
             # conversation pane. Inspect just the focused section for a
@@ -174,6 +206,10 @@ def selection(focus, *, latest=False):
     return None
 
 
+class CaptureError(ValueError):
+    """A capture check failed without exposing chat data."""
+
+
 def capture(target, foreground):
     from screenBitmap import ScreenBitmap
 
@@ -184,7 +220,7 @@ def capture(target, foreground):
             or bounds.left < window.left or bounds.top < window.top
             or bounds.right > window.right or bounds.bottom > window.bottom
             or not 40 <= bounds.width <= 3840 or not 40 <= bounds.height <= 2160):
-        raise ValueError("Media region is not fully visible")
+        raise CaptureError("media bounds missing, hidden, or outside foreground")
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
     user32.GetAncestor.restype = wintypes.HWND
@@ -193,18 +229,18 @@ def capture(target, foreground):
     user32.WindowFromPoint.restype = wintypes.HWND
     root = user32.GetAncestor(foreground.windowHandle, 2)
     if not root or root != user32.GetForegroundWindow() or root != user32.GetAncestor(obj.windowHandle, 2):
-        raise ValueError("Media window is not in the foreground")
+        raise CaptureError("media and foreground window roots differ")
     points = ((bounds.left + 2, bounds.top + 2), (bounds.right - 3, bounds.top + 2),
               (bounds.left + 2, bounds.bottom - 3), (bounds.right - 3, bounds.bottom - 3),
               ((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2))
     for point in points:
         owner = user32.WindowFromPoint(wintypes.POINT(*point))
         if not owner or user32.GetAncestor(owner, 2) != root:
-            raise ValueError("Media region is obscured")
+            raise CaptureError("another window covers the media region")
     scale = min(1.0, 768 / max(bounds.width, bounds.height))
     width, height = max(1, int(bounds.width * scale)), max(1, int(bounds.height * scale))
     bitmap = ScreenBitmap(width, height)
     pixels = bitmap.captureImage(bounds.left, bounds.top, bounds.width, bounds.height)
     if root != user32.GetForegroundWindow():
-        raise ValueError("Media window changed during capture")
+        raise CaptureError("foreground window changed during capture")
     return bytes(pixels), width, height

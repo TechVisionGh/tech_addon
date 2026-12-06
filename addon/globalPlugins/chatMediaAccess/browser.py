@@ -1014,7 +1014,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 12", "build: 1.0.1 media-attempt-trace"]
+    lines = ["Chat Media Access structure report 13", "build: 1.0.1 layered-photo-button"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

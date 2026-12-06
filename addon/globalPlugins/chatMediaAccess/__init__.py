@@ -619,8 +619,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             return
         try:
             pixels, width, height = media.capture(target, api.getForegroundObject())
-        except (AttributeError, COMError, OSError, RuntimeError, ValueError):
-            self.last_media_attempt = browser.media_attempt_report(focus, "capture unavailable")
+        except (AttributeError, COMError, OSError, RuntimeError, ValueError) as error:
+            reason = str(error) if isinstance(error, media.CaptureError) else type(error).__name__
+            self.last_media_attempt = browser.media_attempt_report(focus, f"capture unavailable ({reason})")
             ui.message(_("The image is not fully visible. Open its preview and try again."))
             return
 

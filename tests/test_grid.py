@@ -505,6 +505,21 @@ class GridTests(unittest.TestCase):
         self.assertIsNone(browser.chat_list_activity(
             "Family group 19:30 Kofi: typing…", "family group"))
 
+    def test_desktop_polls_active_chat_typing_without_an_event(self):
+        composer, _, side_item = grid_chat()
+        side = side_item.parent
+        status = Node(Role.TABLEROW, "Ama Mensah 19:30 typing…")
+        table = Node(Role.TABLE, "Chat list", children=[
+            Node(Role.TABLEROW, "Other chat 19:31 Kofi is typing…"), status,
+        ])
+        side_item.next = table
+        table.previous, table.parent, side.lastChild = side_item, side, table
+
+        anchor = browser.desktop_anchor(composer)
+        sample = browser.desktop_sample(anchor)
+        self.assertTrue(sample[1])
+        self.assertEqual(sample[2], ("typing", ""))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

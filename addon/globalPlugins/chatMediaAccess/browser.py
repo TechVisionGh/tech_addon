@@ -898,6 +898,27 @@ def chat_list_activity(preview, title):
         return None
     return activity_from_text(status)
 
+
+def desktop_chat_list_activity(pane, title):
+    """Poll the active chat's preview even when WhatsApp emits no event."""
+    if not title:
+        return None
+    _, root = whatsapp_root(pane)
+    if root is None:
+        return None
+    budget = ScanBudget(0.045, 180)
+    for node in budget.walk(root, skip=lambda item: same_node(item, pane)):
+        if node.role != Role.TABLE or label(node).casefold() != "chat list":
+            continue
+        for row in budget.walk(node, stop_at=lambda item: item.role == Role.TABLEROW):
+            if row.role == Role.TABLEROW:
+                activity = chat_list_activity(label(row), title)
+                if activity:
+                    return activity
+        break
+    return None
+
+
 def chat_list_unread(focus):
     preview = chat_list_preview(focus)
     if preview is None:
@@ -1038,7 +1059,18 @@ def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, 
                 # temporarily unavailable.
                 pass
         budget = ScanBudget(0.30, 1500) if latest_only else ScanBudget(0.30, 900)
-        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing, incoming_only=incoming_only)
+        sample = whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing, incoming_only=incoming_only)
+        if sample is not None and not latest_only and sample[2] is None:
+            try:
+                activity = desktop_chat_list_activity(pane, sample.title)
+            except (AttributeError, COMError, OSError, RuntimeError, ValueError):
+                activity = None
+            if activity:
+                updated = Sample(sample[0], sample[1], activity, sample.title)
+                updated.unread_count = sample.unread_count
+                updated.unread_order = sample.unread_order
+                sample = updated
+        return sample
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
@@ -1127,7 +1159,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 25", "build: 1.0.5 desktop-typing-preview"]
+    lines = ["Chat Media Access structure report 26", "build: 1.0.6 desktop-typing-poll"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

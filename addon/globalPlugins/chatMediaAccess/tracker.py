@@ -25,6 +25,8 @@ class Tracker:
         self.streams = {}
         self.activity = None
         self.last_activity_at = 0.0
+        # New announcements waiting to be copied into the lasting history.
+        self.recorded = []
 
     def reset(self, context=None):
         self.context = context
@@ -36,7 +38,7 @@ class Tracker:
         self.last_activity_at = 0.0
 
     def update(self, context, messages, now, *, assistant=False, generating=False,
-               streaming=False, media_announcement=None):
+               streaming=False, media_announcement=None, text_announcement=None):
         keys = tuple(message.key for message in messages)
         if context != self.context:
             self.reset(context)
@@ -49,7 +51,11 @@ class Tracker:
         old_keys = set(self.known)
         anchor = max((i for i, key in enumerate(keys) if key in old_keys), default=-1)
         if anchor < 0:
+            # A different chat in the same pane, or a reload. Speech still
+            # waiting from the previous view must stay quiet.
             self.streams.clear()
+            if self.known:
+                self.pending.clear()
         else:
             for message in messages[anchor + 1:]:
                 if message.incoming and message.key not in old_keys:
@@ -58,7 +64,9 @@ class Tracker:
                     elif (message.voice_note or message.media_kind) and media_announcement is not None:
                         self.record(media_announcement(message))
                     elif message.text:
-                        self.record(message.text)
+                        text = text_announcement(message.text) if text_announcement else message.text
+                        if text:
+                            self.record(text)
         self.known = keys
         if not assistant:
             return
@@ -106,6 +114,11 @@ class Tracker:
     def record(self, text):
         self.pending.append(text)
         self.history.append(text)
+        self.recorded.append(text)
+
+    def take_recorded(self):
+        items, self.recorded = self.recorded, []
+        return items
 
     def speech(self, *, summarize, summary):
         messages = list(self.pending)

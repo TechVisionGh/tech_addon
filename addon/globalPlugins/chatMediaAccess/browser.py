@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from comtypes import COMError
 from controlTypes import Role, State
 
+from .formatting import clean_sender
 from .tracker import Message
 from . import voice
 
@@ -102,13 +103,40 @@ def context(focus):
     return url.hostname, (document.windowHandle, identity(document), url.path), main
 
 
+class Sample(tuple):
+    """(context, rows, activity) with the chat title kept separately.
+
+    The title is not part of the identity because group headers change
+    while people type, which used to reset tracking in group chats.
+    """
+
+    def __new__(cls, context, rows, activity, title=""):
+        sample = super().__new__(cls, (context, rows, activity))
+        sample.title = title
+        return sample
+
+
 class ScanBudget:
-    def __init__(self):
-        self.end = monotonic() + 0.085
-        self.nodes = 300
+    """Limits accessibility reads. A part never outlives its parent."""
+
+    def __init__(self, seconds=0.085, nodes=300, parent=None):
+        self.end = monotonic() + seconds
+        if parent is not None:
+            self.end = min(self.end, parent.end)
+        self.nodes = nodes
+        self.parent = parent
 
     def available(self):
-        return self.nodes > 0 and monotonic() < self.end
+        return (self.nodes > 0 and monotonic() < self.end
+                and (self.parent is None or self.parent.available()))
+
+    def take(self):
+        self.nodes -= 1
+        if self.parent is not None:
+            self.parent.take()
+
+    def part(self, nodes, seconds):
+        return ScanBudget(seconds, nodes, parent=self)
 
     def walk(self, root, *, reverse=False, skip=lambda node: False,
              stop_at=lambda node: False):
@@ -117,7 +145,7 @@ class ScanBudget:
             node, depth = stack.pop()
             if node is None:
                 continue
-            self.nodes -= 1
+            self.take()
             if depth:
                 stack.append((node.previous if reverse else node.next, depth))
             if skip(node):
@@ -126,6 +154,11 @@ class ScanBudget:
             if depth < 18 and not stop_at(node):
                 child = node.lastChild if reverse else node.firstChild
                 stack.append((child, depth + 1))
+
+
+def refresh_budget():
+    """One limit for a whole automatic check, so NVDA stays responsive."""
+    return ScanBudget(0.09, 450)
 
 
 def label(node):
@@ -182,7 +215,7 @@ def chatgpt(main, budget, context_key):
         rows.append(Message(str(key), content, incoming))
         if len(rows) >= 8:
             break
-    return context_key, list(reversed(rows)), generating
+    return Sample(context_key, list(reversed(rows)), generating, "ChatGPT")
 
 
 def whatsapp_direction(attrs):
@@ -271,7 +304,7 @@ def direct_header(pane):
 
 
 ACTIVITY_STATUS = re.compile(
-    r"^(?:(?P<sender>[^\r\n]+?)\s+(?:is\s+)?)?"
+    r"^(?:(?P<sender>[^\r\n]+?)\s+(?:(?:is|are)\s+)?)?"
     r"(?P<activity>typing|recording(?: (?:audio|(?:a )?voice (?:message|note)))?)[ .…]*$",
     re.IGNORECASE,
 )
@@ -284,13 +317,13 @@ MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|
 def exposed_media(value, controls, text):
     match = MEDIA_LABEL.fullmatch(value)
     if match:
-        return MEDIA_KIND[match["kind"].lower()], (match["sender"] or "").strip(" ,:")
+        return MEDIA_KIND[match["kind"].lower()], clean_sender(match["sender"] or "")
     for item in (*controls, *text):
         kind = MEDIA_KIND.get(item.lower().removeprefix("open ").strip(" ."))
         if kind:
             timestamp = MESSAGE_TIME.search(value)
-            sender = value[:timestamp.start()].strip(" ,:") if timestamp else ""
-            return kind, sender
+            sender = value[:timestamp.start()] if timestamp else ""
+            return kind, clean_sender(sender)
     return "", ""
 
 
@@ -301,7 +334,7 @@ def activity_from_text(value):
     match = ACTIVITY_STATUS.fullmatch(candidate)
     if not match:
         return None
-    sender = (match["sender"] or "").strip(" ,:–-")
+    sender = clean_sender(match["sender"] or "")
     kind = "typing" if match["activity"].lower() == "typing" else "recording"
     return kind, sender
 
@@ -342,21 +375,34 @@ def desktop_activity_event(obj, anchor):
     return None
 
 
+def title_candidate(name):
+    folded = name.casefold()
+    return bool(name) and not activity_from_text(name) and folded != "online" \
+        and not folded.startswith("last seen") and folded != "click here for group info"
+
+
 def whatsapp_header(header, budget):
     title = ""
+    named = ""
     activity = None
     for node in budget.walk(header):
         name = label(node)
         status = node_activity(node)
         if status and (activity is None or status[1]):
             activity = status
-        if (not title and node is not header and node.role in {Role.STATICTEXT, Role.HEADING}
-                and name and not activity_from_text(name)
-                and name.casefold() != "online" and not name.casefold().startswith("last seen")):
+        if node is header or not title_candidate(name):
+            continue
+        if not title and node.role in {Role.STATICTEXT, Role.HEADING}:
             title = name
+        elif not named and node.role in {Role.SECTION, Role.LINK}:
+            # Group names can be exposed as a named container, not text.
+            named = name
+    if named and (not title or title.count(",") >= 1):
+        # A comma list of participants is a group subtitle, not its name.
+        title = named
     if not title:
         value = label(header)
-        if value and not activity_from_text(value):
+        if title_candidate(value):
             title = value
     return title, activity
 
@@ -365,15 +411,18 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
     desktop = context_key[0] == "whatsapp.desktop"
     header = direct_header(main)
     if header is None and desktop:
-        for node in budget.walk(main, stop_at=lambda item: whatsapp_direction(attributes(item)) is not None):
+        search = budget.part(120, 0.03)
+        for node in search.walk(main, stop_at=lambda item: whatsapp_direction(attributes(item)) is not None):
             if attributes(node).get("tag") == "header":
                 header = node
                 break
     if header is None:
         return None
-    title, activity = whatsapp_header(header, ScanBudget())
+    title, activity = whatsapp_header(header, budget.part(80, 0.03))
     pane_id = identity(main)
-    if not title or not pane_id:
+    # A missing title must not drop the check. Group headers can expose only
+    # "X is typing" while a message arrives, which used to reset tracking.
+    if not pane_id:
         return None
     rows = []
 
@@ -393,10 +442,10 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
         (is_marked_row, is_standard_row, lambda node: desktop_row(node, desktop_message_label(node)))
         if desktop else (is_standard_row,)
     )
-    text_budget = ScanBudget()
+    text_budget = budget.part(200, 0.04)
     row_limit = 1 if latest_only else 10
     for is_row in row_matchers:
-        for node in ScanBudget().walk(main, reverse=True, skip=skip_chrome, stop_at=is_row):
+        for node in budget.part(300, 0.06).walk(main, reverse=True, skip=skip_chrome, stop_at=is_row):
             if not is_row(node):
                 continue
             attrs = attributes(node)
@@ -441,7 +490,7 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
                 break
         if rows:
             break
-    return (*context_key, pane_id, title), list(reversed(rows)), activity
+    return Sample((*context_key, pane_id), list(reversed(rows)), activity, title)
 
 
 def latest_whatsapp_message(focus):
@@ -450,7 +499,7 @@ def latest_whatsapp_message(focus):
         if active is None or not active[0].startswith("whatsapp."):
             return None
         host, context_key, pane = active
-        snapshot = whatsapp(pane, ScanBudget(), (host, *context_key), latest_only=True)
+        snapshot = whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=True)
         if snapshot and snapshot[1]:
             return snapshot[1][-1]
     except (AttributeError, COMError, RuntimeError, ValueError):
@@ -486,7 +535,7 @@ def desktop_sample(anchor, *, background=False):
                 # Retain the existing IA2 pane when a fresh lookup is
                 # temporarily unavailable.
                 pass
-        return whatsapp(pane, ScanBudget(), (host, *context_key))
+        return whatsapp(pane, refresh_budget(), (host, *context_key))
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
@@ -498,10 +547,68 @@ def snapshot(focus):
             return None
         host, context_key, main = active
         adapter = chatgpt if host == "chatgpt.com" else whatsapp
-        result = adapter(main, ScanBudget(), (host, *context_key))
-        if result is None:
-            return None
-        return result
+        return adapter(main, refresh_budget(), (host, *context_key))
     except (AttributeError, COMError, RuntimeError, ValueError):
         # Controls may disappear between any two accessibility calls.
         return None
+
+
+# Words kept in support reports. Everything else is masked so a report
+# shows the shape of WhatsApp's labels without any message content.
+REPORT_WORDS = {
+    "you", "is", "are", "and", "typing", "recording", "audio", "voice", "message",
+    "note", "photo", "image", "picture", "sticker", "video", "gif", "for", "more",
+    "options", "press", "enter", "online", "last", "seen", "transcript", "play",
+    "pause", "people", "participants", "from", "sent", "by", "view", "once",
+    "am", "pm", "group", "info", "click", "here", "unread", "messages", "today",
+    "yesterday", "header", "footer", "main",
+}
+REPORT_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+def mask(text):
+    text = REPORT_WORD.sub(
+        lambda match: match.group() if match.group().casefold() in REPORT_WORDS else "w", text or "")
+    return re.sub(r"\d", "9", text)[:120]
+
+
+def structure_report(focus, *, budget=None):
+    """Describe the chat's accessibility structure with all content masked."""
+    lines = []
+    try:
+        active = context(focus)
+        lines.append(f"app: {app_name(focus)}")
+        lines.append(f"desktop: {is_desktop(focus)}")
+        if active is None:
+            lines.append("context: not recognized")
+            for depth, node in enumerate(ancestors(focus)):
+                attrs = attributes(node)
+                lines.append(f"ancestor {depth}: role={node.role} tag={attrs.get('tag', '')} "
+                             f"id={mask(attrs.get('id', ''))} class={attrs.get('class', '')[:80]}")
+            return "\n".join(lines)
+        host, _context_key, pane = active
+        lines.append(f"context: {host}")
+        budget = budget or ScanBudget(0.5, 400)
+        depths = {identity(pane): 0}
+        for node in budget.walk(pane):
+            parent = getattr(node, "parent", None)
+            depth = depths.get(identity(parent), -1) + 1 if node is not pane else 0
+            depths[identity(node)] = depth
+            attrs = attributes(node)
+            interesting = (attrs.get("tag") in {"header", "footer"} or marked_desktop_row(node)
+                           or whatsapp_direction(attrs) is not None
+                           or attrs.get("live") or node.role in {Role.HEADING, Role.LISTITEM})
+            if not interesting and depth > 6:
+                continue
+            direction = whatsapp_direction(attrs)
+            lines.append(
+                f"{'  ' * min(depth, 12)}role={node.role} tag={attrs.get('tag', '')} "
+                f"class={' '.join(c for c in attrs.get('class', '').split() if not c.startswith('x'))[:60]} "
+                f"marked={marked_desktop_row(node)} direction={direction} "
+                f"label={mask(label(node))!r}"
+            )
+        if not budget.available():
+            lines.append("(report limit reached)")
+    except (AttributeError, COMError, RuntimeError, ValueError) as error:
+        lines.append(f"error: {type(error).__name__}")
+    return "\n".join(lines)

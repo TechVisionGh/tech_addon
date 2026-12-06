@@ -1,5 +1,6 @@
 """NVDA integration for Tech Vision GH Chat Media Access."""
 
+from collections import deque
 from http.client import HTTPException
 from threading import Thread
 from time import monotonic
@@ -12,12 +13,14 @@ import globalPluginHandler
 import gui
 from gui.guiHelper import BoxSizerHelper
 from gui.settingsDialogs import NVDASettingsDialog, SettingsPanel
+from logHandler import log
 from scriptHandler import script
 from speech import Spri
+import tones
 import ui
 import wx
 
-from . import browser, media, vision
+from . import browser, formatting, media, vision
 from .tracker import Tracker
 
 
@@ -27,54 +30,29 @@ CATEGORY = _("Tech Vision GH Chat Media Access")
 MODES = ("pause", "immediate", "off")
 config.conf.spec[SECTION] = {
     "mode": "option('pause', 'immediate', 'off', default='immediate')",
+    "previousMode": "option('pause', 'immediate', default='immediate')",
     "pauseMs": "integer(default=650, min=250, max=3000)",
     "summarize": "boolean(default=False)",
     "announceTyping": "boolean(default=True)",
     "announceRecording": "boolean(default=True)",
-    "backgroundWhatsApp": "boolean(default=True)",
+    # Off by default: reading private chats aloud while another app is in
+    # front can surprise people during screen sharing or in a classroom.
+    "backgroundWhatsApp": "boolean(default=False)",
     "localVision": "boolean(default=False)",
+    "visionModel": f"string(default='{vision.DEFAULT_MODEL}')",
+    "visionBeeps": "boolean(default=True)",
     "streaming": "boolean(default=False)",
 }
 
-
-def format_voice_announcement(message):
-    if not message.incoming:
-        prefix = _("Your voice message")
-    elif message.sender:
-        prefix = _("Incoming voice message from {sender}").format(sender=message.sender)
-    else:
-        prefix = _("Incoming voice message")
-    if message.duration_seconds is None:
-        return prefix + ". " + _("Duration unavailable.")
-    minutes, seconds = divmod(message.duration_seconds, 60)
-    duration = []
-    if minutes:
-        unit = _("{count} minute") if minutes == 1 else _("{count} minutes")
-        duration.append(unit.format(count=minutes))
-    if seconds or not minutes:
-        unit = _("{count} second") if seconds == 1 else _("{count} seconds")
-        duration.append(unit.format(count=seconds))
-    return prefix + ". " + ", ".join(duration) + "."
-
-
-def format_media(message):
-    if message.voice_note:
-        return format_voice_announcement(message)
-    labels = {"sticker": _("Sticker"), "image": _("Image"),
-              "video": _("Video"), "gif": _("GIF")}
-    label = labels[message.media_kind]
-    if message.incoming and message.sender:
-        return _("{media} from {sender}.").format(media=label, sender=message.sender)
-    return label + "."
-
-
-def format_activity(activity):
-    kind, sender = activity
-    if kind == "recording":
-        return (_("{sender} is recording audio.").format(sender=sender) if sender
-                else _("Someone is recording audio."))
-    return (_("{sender} is typing.").format(sender=sender) if sender
-            else _("Someone is typing."))
+# How often to look again, in milliseconds. Changes in a focused WhatsApp
+# chat also trigger an early check through accessibility events.
+CHATGPT_MS = 400
+WHATSAPP_MS = 1000
+IDLE_MS = 1000
+BACKGROUND_MS = 2000
+BACKGROUND_SECONDS = BACKGROUND_MS / 1000
+MIN_GAP_SECONDS = 0.3
+HISTORY_SIZE = 50
 
 
 class ChatSettings(SettingsPanel):
@@ -88,6 +66,7 @@ class ChatSettings(SettingsPanel):
             choices=[_("After typing pauses"), _("As messages arrive"), _("Off")],
         )
         self.mode.SetSelection(MODES.index(settings["mode"]))
+        self.mode.Bind(wx.EVT_CHOICE, self.on_mode)
         self.pause = helper.addLabeledControl(
             _("Typing pause in milliseconds"), wx.SpinCtrl,
             min=250, max=3000, initial=settings["pauseMs"],
@@ -110,20 +89,43 @@ class ChatSettings(SettingsPanel):
             self, label=_("Use local Ollama vision for requested WhatsApp descriptions")
         ))
         self.vision.SetValue(settings["localVision"])
+        self.vision.Bind(wx.EVT_CHECKBOX, self.on_vision)
+        self.model = helper.addLabeledControl(_("Ollama vision model"), wx.TextCtrl)
+        self.model.SetValue(settings["visionModel"])
+        self.beeps = helper.addItem(
+            wx.CheckBox(self, label=_("Beep while a media description is running"))
+        )
+        self.beeps.SetValue(settings["visionBeeps"])
         self.streaming = helper.addItem(
             wx.CheckBox(self, label=_("Read ChatGPT sentences while generating"))
         )
         self.streaming.SetValue(settings["streaming"])
+        self.on_mode()
+        self.on_vision()
+
+    def on_mode(self, event=None):
+        # The pause length only matters in the "After typing pauses" mode.
+        self.pause.Enable(MODES[self.mode.GetSelection()] == "pause")
+
+    def on_vision(self, event=None):
+        enabled = self.vision.GetValue()
+        self.model.Enable(enabled)
+        self.beeps.Enable(enabled)
 
     def onSave(self):
         settings = config.conf[SECTION]
-        settings["mode"] = MODES[self.mode.GetSelection()]
+        mode = MODES[self.mode.GetSelection()]
+        if mode != "off":
+            settings["previousMode"] = mode
+        settings["mode"] = mode
         settings["pauseMs"] = self.pause.GetValue()
         settings["summarize"] = self.summarize.GetValue()
         settings["announceTyping"] = self.typing.GetValue()
         settings["announceRecording"] = self.recording.GetValue()
         settings["backgroundWhatsApp"] = self.background.GetValue()
         settings["localVision"] = self.vision.GetValue()
+        settings["visionModel"] = vision.valid_model(self.model.GetValue())
+        settings["visionBeeps"] = self.beeps.GetValue()
         settings["streaming"] = self.streaming.GetValue()
 
 
@@ -133,27 +135,65 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.tracker = Tracker()
         self.desktop_tracker = Tracker()
         self.current_tracker = self.tracker
+        self.history = deque(maxlen=HISTORY_SIZE)
         self.desktop_anchor = None
         self.desktop_activity = None
+        self.focus_kind = "other"
         self.vision_job = None
-        self.vision_closed = False
+        self.beep_timer = None
+        self.last_description = None
+        self.closed = False
         self.menu_open = False
         self.refresh_queued = False
+        self.last_refresh_at = 0.0
+        self.last_background_at = 0.0
+        self.background_due = False
         self.last_caret = 0.0
         self.paused = False
         self.ready = False
+        self.failure_logged = False
         NVDASettingsDialog.categoryClasses.append(ChatSettings)
         self.timer = wx.CallLater(500, self.poll)
 
     def terminate(self):
+        self.closed = True
         self.timer.Stop()
-        self.vision_closed = True
+        self.stop_beeps()
         self.vision_job = None
-        NVDASettingsDialog.categoryClasses.remove(ChatSettings)
+        try:
+            NVDASettingsDialog.categoryClasses.remove(ChatSettings)
+        except ValueError:
+            pass
         self.tracker.reset()
         self.desktop_tracker.reset()
+        self.history.clear()
+        self.last_description = None
         self.desktop_anchor = None
         super().terminate()
+
+    # Errors and state
+
+    def log_failure(self, where):
+        # Controls vanish between accessibility calls all the time. Log the
+        # first unexpected failure fully, then keep the log quiet.
+        if not self.failure_logged:
+            self.failure_logged = True
+            log.exception(f"Chat Media Access: unexpected error in {where}")
+        else:
+            log.debugWarning(f"Chat Media Access: error in {where}", exc_info=True)
+
+    def detecting(self):
+        return config.conf[SECTION]["mode"] != "off" and not self.paused
+
+    def rebaseline(self):
+        """Treat what is on screen now as already read, without speaking it."""
+        for tracker in (self.tracker, self.desktop_tracker):
+            activity, seen_at = tracker.activity, tracker.last_activity_at
+            tracker.reset(tracker.context)
+            # Someone already typing is not announced a second time.
+            tracker.activity, tracker.last_activity_at = activity, seen_at
+
+    # Events
 
     def event_gainFocus(self, obj, nextHandler):
         try:
@@ -161,6 +201,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if not browser.is_desktop(obj):
                 self.tracker.pending.clear()
                 self.tracker.streams.clear()
+        except Exception:
+            self.log_failure("focus event")
         finally:
             nextHandler()
 
@@ -168,39 +210,73 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         try:
             if self.ready and obj == api.getFocusObject():
                 self.last_caret = monotonic()
+        except Exception:
+            self.log_failure("caret event")
         finally:
             nextHandler()
 
-    def queue_desktop_refresh(self, obj, nextHandler):
+    def queue_refresh(self, obj, nextHandler):
         try:
-            if self.desktop_anchor and not self.menu_open and browser.is_desktop(obj):
-                activity = browser.desktop_activity_event(obj, self.desktop_anchor)
-                if activity is not None:
-                    self.desktop_activity = (self.desktop_tracker.context, activity, monotonic())
-                if not self.refresh_queued:
-                    self.refresh_queued = True
-                    self.timer.Start(70)
+            if not self.menu_open and self.detecting():
+                desktop = self.desktop_anchor is not None and browser.is_desktop(obj)
+                if desktop:
+                    activity = browser.desktop_activity_event(obj, self.desktop_anchor)
+                    if activity is not None:
+                        self.desktop_activity = (self.desktop_tracker.context, activity, monotonic())
+                    if self.focus_kind != "desktop":
+                        self.background_due = True
+                    self.schedule_refresh()
+                elif (self.focus_kind == "web.whatsapp.com"
+                      and browser.app_name(obj) in browser.BROWSERS):
+                    self.schedule_refresh()
+        except Exception:
+            self.log_failure("change event")
         finally:
             nextHandler()
 
-    event_nameChange = queue_desktop_refresh
-    event_valueChange = queue_desktop_refresh
-    event_liveRegionChange = queue_desktop_refresh
-    event_show = queue_desktop_refresh
+    event_nameChange = queue_refresh
+    event_valueChange = queue_refresh
+    event_liveRegionChange = queue_refresh
+    event_show = queue_refresh
+
+    # Scheduling
+
+    def schedule_refresh(self):
+        if self.refresh_queued or self.closed:
+            return
+        self.refresh_queued = True
+        wait = max(0.07, MIN_GAP_SECONDS - (monotonic() - self.last_refresh_at))
+        self.timer.Start(int(wait * 1000))
+
+    def next_interval(self):
+        if self.focus_kind == "chatgpt.com":
+            return CHATGPT_MS
+        if self.focus_kind in {"desktop", "web.whatsapp.com"}:
+            return WHATSAPP_MS
+        if self.desktop_anchor is not None and config.conf[SECTION]["backgroundWhatsApp"]:
+            return BACKGROUND_MS
+        return IDLE_MS
 
     def poll(self):
         self.refresh_queued = False
+        interval = IDLE_MS
         try:
-            if not self.menu_open:
+            # Nothing is scanned while detection is off or paused.
+            if not self.menu_open and self.detecting():
                 self.refresh()
+                interval = self.next_interval()
+        except Exception:
+            self.log_failure("automatic check")
         finally:
-            self.timer.Start(500)
+            if not self.closed and not self.refresh_queued:
+                self.timer.Start(interval)
 
     def refresh(self, *, announce=True):
+        self.last_refresh_at = monotonic()
         focus = api.getFocusObject()
         settings = config.conf[SECTION]
-        desktop_focused = browser.is_desktop(focus)
-        if desktop_focused:
+        if browser.is_desktop(focus):
+            self.focus_kind = "desktop"
             self.tracker.reset()
             self.current_tracker = self.desktop_tracker
             anchor = browser.desktop_anchor(focus)
@@ -215,24 +291,31 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         sample = browser.snapshot(focus)
         self.ready = bool(sample and sample[1])
         if sample is None:
+            self.focus_kind = "other"
             self.tracker.reset()
         else:
+            self.focus_kind = sample[0][0]
             self.process(self.tracker, sample, settings, announce=announce)
 
         if not settings["backgroundWhatsApp"]:
             self.desktop_anchor = None
             self.desktop_tracker.reset()
-        if self.desktop_anchor and announce:
+            return
+        now = monotonic()
+        due = self.background_due or now - self.last_background_at >= BACKGROUND_SECONDS
+        if self.desktop_anchor and announce and due:
+            self.background_due = False
+            self.last_background_at = now
             desktop = browser.desktop_sample(self.desktop_anchor, background=True)
             if desktop and desktop[0] == self.desktop_tracker.context:
                 self.process(self.desktop_tracker, desktop, settings, announce=True, background=True)
             elif desktop:
-                # A reused WebView pane can now point to a different chat.
                 self.desktop_anchor = None
                 self.desktop_tracker.reset()
 
     def process(self, tracker, sample, settings, *, announce, background=False):
         active, rows, activity = sample
+        title = getattr(sample, "title", "")
         now = monotonic()
         if active[0] == "whatsapp.desktop" and activity is None and self.desktop_activity:
             event_chat, event_activity, event_time = self.desktop_activity
@@ -241,9 +324,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         assistant = active[0] == "chatgpt.com"
         tracker.update(
             active, rows, now, assistant=assistant, generating=bool(activity) if assistant else False,
-            streaming=settings["streaming"], media_announcement=format_media,
+            streaming=settings["streaming"], media_announcement=formatting.media_announcement,
+            text_announcement=formatting.text_announcement,
         )
-        if self.paused or settings["mode"] == "off":
+        for text in tracker.take_recorded():
+            self.history.append(formatting.history_entry(title, text))
+        if not self.detecting():
             tracker.pending.clear()
             return
         if not announce:
@@ -254,17 +340,19 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if not assistant and tracker.new_activity(activity, now):
             option = "announceTyping" if activity[0] == "typing" else "announceRecording"
             if settings[option]:
-                parts.append(format_activity(activity))
+                parts.append(formatting.activity_announcement(activity))
                 priority = Spri.NOW
         pause_pending = (not background and settings["mode"] == "pause"
                          and now - self.last_caret < settings["pauseMs"] / 1000)
         if tracker.pending and not pause_pending:
             parts.append(tracker.speech(
                 summarize=settings["summarize"] and not assistant,
-                summary=lambda count: _("{count} new messages").format(count=count),
+                summary=formatting.new_messages,
             ))
         if parts:
             ui.message(prefix + "\n".join(parts), speechPriority=priority)
+
+    # Menu
 
     def detection_status(self):
         settings = config.conf[SECTION]
@@ -310,11 +398,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             (_("Open Chat Media Access settings"), self.open_settings),
             (_("Describe the focused media"), self.script_describeMedia),
             (_("Describe the latest visible media"), self.script_describeLatestMedia),
+            (_("Show the last media description"), self.script_lastDescription),
             (_("Read the focused voice note transcript"), self.script_transcript),
-            (_("Read the latest incoming announcement"), self.script_latest),
+            (_("Read the latest announcement"), self.script_latest),
             (_("Show recent announcements"), self.script_history),
+            (_("Clear recent announcements"), self.script_clearHistory),
             (_("Resume detection") if self.paused else _("Pause detection"), self.script_pause),
             (_("Check connection and message detection"), self.script_status),
+            (_("Copy a chat structure report for support"), self.script_structureReport),
         ]
         selected = wx.NOT_FOUND
         self.menu_open = True
@@ -335,9 +426,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if 0 <= selected < len(commands):
             wx.CallLater(120, commands[selected][1], None)
 
+    # Commands
+
     @script(description=_("Check whether the current chat composer and messages are recognized"),
             category=CATEGORY)
     def script_status(self, gesture):
+        if not self.detecting():
+            # Do not count messages that arrived while detection was off.
+            self.rebaseline()
         self.refresh(announce=False)
         desktop = browser.is_desktop(api.getFocusObject())
         if not desktop and self.desktop_anchor:
@@ -355,6 +451,35 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ui.message(_("WhatsApp Desktop detected. The composer or conversation header could not be identified."))
         else:
             ui.message(_("Chat composer not recognized. Focus the message editor in WhatsApp Desktop, Chrome, or Edge."))
+        if not self.detecting():
+            ui.message(self.detection_status())
+
+    @script(description=_("Copy a report of the chat's accessibility structure, with all message text hidden"),
+            category=CATEGORY)
+    def script_structureReport(self, gesture):
+        report = browser.structure_report(api.getFocusObject())
+        if api.copyToClip(report):
+            ui.message(_("Chat structure report copied. Message text is replaced with placeholders."))
+        else:
+            ui.message(_("The report could not be copied."))
+
+    def start_beeps(self):
+        if not config.conf[SECTION]["visionBeeps"]:
+            return
+
+        def beep():
+            if self.vision_job is None or self.closed:
+                self.beep_timer = None
+                return
+            tones.beep(660, 40)
+            self.beep_timer = wx.CallLater(1500, beep)
+
+        self.beep_timer = wx.CallLater(1500, beep)
+
+    def stop_beeps(self):
+        if self.beep_timer is not None:
+            self.beep_timer.Stop()
+            self.beep_timer = None
 
     def describe_media(self, *, latest=False):
         focus = api.getFocusObject()
@@ -366,9 +491,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ui.message(_("No identifiable media. Focus the sticker or open the photo preview and try again."))
             return
         if target.description:
+            self.last_description = target.description
             ui.browseableMessage(target.description, _("WhatsApp media description"))
             return
-        if not config.conf[SECTION]["localVision"]:
+        settings = config.conf[SECTION]
+        if not settings["localVision"]:
             ui.message(_("WhatsApp has no description for this item. Local vision is disabled."))
             return
         try:
@@ -378,30 +505,46 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             return
 
         job = object()
+        model = vision.valid_model(settings["visionModel"])
         self.vision_job = job
         ui.message(_("Describing media locally."))
+        self.start_beeps()
 
         def worker():
             try:
-                result = vision.describe(pixels, width, height)
+                result = ("ok", vision.describe(pixels, width, height, model))
+            except vision.VisionUnavailable as error:
+                result = (error.reason, None)
             except (AttributeError, HTTPException, OSError, RuntimeError, ValueError):
-                result = None
-            wx.CallAfter(self.finish_description, job, focus, target.kind, result)
+                result = ("error", None)
+            wx.CallAfter(self.finish_description, job, focus, target.kind, model, result)
 
         Thread(target=worker, name="ChatMediaAccessVision", daemon=True).start()
 
-    def finish_description(self, job, focus, kind, result):
-        if self.vision_closed or self.vision_job is not job:
+    def finish_description(self, job, focus, kind, model, result):
+        if self.closed or self.vision_job is not job:
             return
         self.vision_job = None
-        if api.getFocusObject() != focus:
+        self.stop_beeps()
+        status, text = result
+        if status == "not_running":
+            ui.message(_("Ollama is not running. Start Ollama and try again."))
             return
-        if result is None:
-            ui.message(_("Local vision is unavailable. Check that Ollama is running and Gemma 3 is installed."))
+        if status == "model_missing":
+            ui.message(_("The vision model {model} is not installed in Ollama.").format(model=model))
+            return
+        if status != "ok":
+            ui.message(_("The local description failed. Try again, or check Ollama."))
             return
         if kind in {"gif", "sticker", "video"}:
-            result = _("Visible frame only. ") + result
-        ui.browseableMessage(result, _("WhatsApp media description"))
+            text = _("Visible frame only. ") + text
+        self.last_description = text
+        if api.getFocusObject() == focus:
+            ui.browseableMessage(text, _("WhatsApp media description"))
+        else:
+            # Never lose a result the user waited for.
+            ui.message(_("Media description ready. Choose Show the last media description "
+                         "from the Chat Media Access menu."))
 
     @script(description=_("Describe the focused WhatsApp image, sticker, or GIF"),
             category=CATEGORY)
@@ -412,6 +555,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             category=CATEGORY)
     def script_describeLatestMedia(self, gesture):
         self.describe_media(latest=True)
+
+    @script(description=_("Show the last media description again"), category=CATEGORY)
+    def script_lastDescription(self, gesture):
+        if self.last_description:
+            ui.browseableMessage(self.last_description, _("WhatsApp media description"))
+        elif self.vision_job is not None:
+            ui.message(_("A media description is still running."))
+        else:
+            ui.message(_("No media has been described yet."))
 
     @script(description=_("Read the WhatsApp transcript for the focused voice message"),
             category=CATEGORY)
@@ -427,27 +579,36 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def script_lastChatMessage(self, gesture):
         message = browser.latest_whatsapp_message(api.getFocusObject())
         if message and (message.voice_note or message.media_kind):
-            ui.message(format_media(message))
+            ui.message(formatting.media_announcement(message))
         elif message and message.text:
-            ui.message(message.text)
+            ui.message(formatting.text_announcement(message.text))
         else:
             ui.message(_("The newest message is unavailable. Focus the open WhatsApp conversation."))
 
-    @script(description=_("Read the latest incoming announcement"), category=CATEGORY)
+    @script(description=_("Read the latest announcement"), category=CATEGORY)
     def script_latest(self, gesture):
-        self.refresh(announce=False)
-        if self.ready and self.current_tracker.history:
-            ui.message(self.current_tracker.history[-1])
+        if self.detecting():
+            self.refresh(announce=False)
+        if self.history:
+            ui.message(self.history[-1])
         else:
-            ui.message(_("No new announcements for this composer."))
+            ui.message(_("No announcements yet."))
 
     @script(description=_("Show recent announcements in a readable window"), category=CATEGORY)
     def script_history(self, gesture):
-        self.refresh(announce=False)
-        if self.ready and self.current_tracker.history:
-            ui.browseableMessage("\n\n".join(self.current_tracker.history), CATEGORY)
+        if self.detecting():
+            self.refresh(announce=False)
+        if self.history:
+            ui.browseableMessage("\n\n".join(self.history), CATEGORY)
         else:
-            ui.message(_("No new announcements for this composer."))
+            ui.message(_("No announcements yet."))
+
+    @script(description=_("Clear the list of recent announcements"), category=CATEGORY)
+    def script_clearHistory(self, gesture):
+        self.history.clear()
+        self.tracker.history.clear()
+        self.desktop_tracker.history.clear()
+        ui.message(_("Recent announcements cleared."))
 
     @script(description=_("Pause or resume automatic chat announcements for this session"),
             category=CATEGORY)
@@ -455,20 +616,23 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.paused = not self.paused
         self.tracker.pending.clear()
         self.desktop_tracker.pending.clear()
+        if not self.paused:
+            # Messages that arrived while paused are not read out in a burst.
+            self.rebaseline()
         ui.message(_("Chat announcements paused.") if self.paused
-                   else _("Chat announcement pause cleared."))
+                   else _("Chat announcements resumed."))
 
     @script(description=_("Toggle automatic chat announcements on or off"), category=CATEGORY)
     def script_toggle(self, gesture):
         settings = config.conf[SECTION]
         if settings["mode"] == "off" or self.paused:
             if settings["mode"] == "off":
-                settings["mode"] = getattr(self, "previous_mode", "immediate")
+                settings["mode"] = settings["previousMode"]
             self.paused = False
-            ui.message(self.detection_status())
+            self.rebaseline()
         else:
-            self.previous_mode = settings["mode"]
+            settings["previousMode"] = settings["mode"]
             settings["mode"] = "off"
             self.tracker.pending.clear()
             self.desktop_tracker.pending.clear()
-            ui.message(self.detection_status())
+        ui.message(self.detection_status())

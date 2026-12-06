@@ -2,12 +2,28 @@
 
 import base64
 import json
+import re
 import struct
 from http.client import HTTPConnection
 import zlib
 
 
-MODEL = "gemma3:4b"
+DEFAULT_MODEL = "gemma3:4b"
+HOST, PORT = "127.0.0.1", 11434
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
+
+
+class VisionUnavailable(Exception):
+    """Ollama is not running, or the chosen model is not installed."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason  # "not_running" or "model_missing"
+
+
+def valid_model(name):
+    name = (name or "").strip()
+    return name if MODEL_NAME.fullmatch(name) else DEFAULT_MODEL
 
 
 def _chunk(tag, data):
@@ -32,10 +48,46 @@ def png_from_bgra(pixels, width, height):
             + _chunk(b"IEND", b""))
 
 
-def describe(pixels, width, height):
+def _request(method, path, body=None, timeout=60, limit=65536):
+    # HTTPConnection uses the fixed loopback destination and cannot follow redirects.
+    connection = HTTPConnection(HOST, PORT, timeout=timeout)
+    try:
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        connection.request(method, path, body=body, headers=headers)
+        with connection.getresponse() as response:
+            return response.status, response.read(limit)
+    finally:
+        connection.close()
+
+
+def installed(model, names):
+    """Ollama lists 'gemma3:4b'; a bare 'llava' means 'llava:latest'."""
+    wanted = model if ":" in model else model + ":latest"
+    return any(name == model or name == wanted for name in names)
+
+
+def check(model):
+    """Fail fast, before the slow request, when Ollama or the model is missing."""
+    try:
+        status, data = _request("GET", "/api/tags", timeout=2, limit=262144)
+    except OSError as error:
+        raise VisionUnavailable("not_running") from error
+    if status != 200:
+        raise VisionUnavailable("not_running")
+    try:
+        names = [item.get("name", "") for item in json.loads(data).get("models", [])]
+    except (ValueError, AttributeError) as error:
+        raise VisionUnavailable("not_running") from error
+    if not installed(model, names):
+        raise VisionUnavailable("model_missing")
+
+
+def describe(pixels, width, height, model=DEFAULT_MODEL):
+    model = valid_model(model)
     png = png_from_bgra(pixels, width, height)
+    check(model)
     payload = json.dumps({
-        "model": MODEL, "stream": False, "options": {"num_predict": 180},
+        "model": model, "stream": False, "options": {"num_predict": 180},
         "messages": [{
             "role": "user",
             "content": ("Describe this single image in two or three short sentences for a blind user. "
@@ -44,16 +96,11 @@ def describe(pixels, width, height):
             "images": [base64.b64encode(png).decode("ascii")],
         }],
     }).encode()
-    # HTTPConnection uses the fixed loopback destination and cannot follow redirects.
-    connection = HTTPConnection("127.0.0.1", 11434, timeout=35)
-    try:
-        connection.request("POST", "/api/chat", body=payload, headers={"Content-Type": "application/json"})
-        with connection.getresponse() as response:
-            if response.status != 200:
-                raise ValueError("Local model request failed")
-            answer = json.loads(response.read(65536))
-    finally:
-        connection.close()
+    # The first request after starting Ollama also loads the model.
+    status, data = _request("POST", "/api/chat", body=payload, timeout=90)
+    if status != 200:
+        raise ValueError("Local model request failed")
+    answer = json.loads(data)
     content = answer.get("message", {}).get("content")
     if not isinstance(content, str) or not content.strip():
         raise ValueError("Empty local description")

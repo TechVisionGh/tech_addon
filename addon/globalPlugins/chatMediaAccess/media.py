@@ -49,7 +49,7 @@ def target_in(container, budget, *, picker=False):
     node, description = candidates[0]
     # The capture requires positive identification as chat artwork.
     row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
-    kind, _ = browser.exposed_media(row_label, [browser.label(node)], [])
+    kind, _sender = browser.exposed_media(row_label, [browser.label(node)], [])
     if not kind and browser.marked_desktop_row(container):
         return None
     if not kind and container is not node and not picker:
@@ -65,12 +65,13 @@ def selection(focus, *, latest=False):
                 return None
         else:
             active = browser.context(focus)
-        budget = browser.ScanBudget()
+        # On request only, but still bounded so NVDA never freezes.
+        budget = browser.ScanBudget(0.25, 800)
         if latest and active:
             pane = active[2]
             for node in budget.walk(pane, reverse=True):
                 if browser.marked_desktop_row(node) or browser.whatsapp_direction(browser.attributes(node)) is not None:
-                    target = target_in(node, browser.ScanBudget())
+                    target = target_in(node, budget.part(80, 0.03))
                     if target is not None:
                         return target
             return None

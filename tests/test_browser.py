@@ -21,7 +21,9 @@ with patch.dict(sys.modules, {
     "controlTypes": SimpleNamespace(Role=Role, State=State),
 }):
     browser = importlib.import_module(f"{test_package.__name__}.browser")
-    Tracker = importlib.import_module(f"{test_package.__name__}.tracker").Tracker
+    tracker_module = importlib.import_module(f"{test_package.__name__}.tracker")
+    Tracker, Message = tracker_module.Tracker, tracker_module.Message
+    formatting = importlib.import_module(f"{test_package.__name__}.formatting")
     media = importlib.import_module(f"{test_package.__name__}.media")
     vision = importlib.import_module(f"{test_package.__name__}.vision")
 

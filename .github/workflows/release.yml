@@ -1,0 +1,42 @@
+name: Release
+# Push a tag such as v1.0.1 to publish. The tag must match manifest.ini.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check the tag matches the manifest version
+        id: version
+        run: |
+          version=$(python -c "from pathlib import Path; from build import manifest_version; print(manifest_version(Path('addon/manifest.ini')))")
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match manifest version ${version}" >&2
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Test and build
+        run: |
+          python -m unittest discover -s tests
+          python build.py
+          unzip -t "../ChatMediaAccess-${{ steps.version.outputs.version }}.nvda-addon"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          addon="../ChatMediaAccess-${VERSION}.nvda-addon"
+          checksum=$(sha256sum "$addon" | cut -d' ' -f1)
+          gh release create "v${VERSION}" "$addon" "../ChatMediaAccess-${VERSION}-source.zip" \
+            --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" \
+            --title "Chat Media Access ${VERSION}" \
+            --notes "Changes are listed in README.md. SHA-256 of the add-on: ${checksum}"

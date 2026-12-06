@@ -758,8 +758,25 @@ def anchor_message(anchor):
     return None
 
 
+def chat_list_preview(focus):
+    """Read only the focused chat-list row, never another conversation."""
+    row = None
+    for node in ancestors(focus):
+        if node.role == Role.TABLEROW and row is None:
+            row = node
+        elif node.role == Role.TABLE:
+            if row is not None and label(node).casefold() == "chat list":
+                preview = " ".join(label(row).split())
+                if MESSAGE_TIME.search(preview) or re.search(r"\byesterday\b", preview, re.IGNORECASE):
+                    key = identity(row)
+                    if key:
+                        return Message(str(key), preview[:6000], True)
+            break
+    return None
+
+
 def latest_message(focus, anchor=None, *, remember=None):
-    """Return (status, message). status: ok, no_whatsapp, no_chat or unreadable.
+    """Return (status, message). status: ok, preview, no_whatsapp, no_chat or unreadable.
 
     Pressed on request, so the search may take longer than automatic checks.
     """
@@ -781,6 +798,9 @@ def latest_message(focus, anchor=None, *, remember=None):
         if active is None and in_whatsapp:
             active = find_conversation(focus, ScanBudget(1.0, 3000))
         if active is None:
+            preview = chat_list_preview(focus) if in_whatsapp else None
+            if preview is not None:
+                return "preview", preview
             return ("no_chat" if in_whatsapp else "no_whatsapp"), None
         host, context_key, pane = active
         if remember is not None and host == "whatsapp.desktop":
@@ -898,7 +918,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 2"]
+    lines = ["Chat Media Access structure report 3", "build: 1.0.1 chat-list-preview"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

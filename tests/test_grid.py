@@ -136,7 +136,8 @@ class ChatListTests(unittest.TestCase):
         self.assertEqual(browser.latest_message(cell)[1].text, "Hello there 03:25")
 
     def test_no_open_chat_beside_list(self):
-        self.assertEqual(browser.latest_message(report_layout(open_chat=False))[0], "no_chat")
+        status, message = browser.latest_message(report_layout(open_chat=False))
+        self.assertEqual((status, message.text), ("preview", "Ama Mensah 03:25 Hello"))
         report = browser.structure_report(report_layout(open_chat=False))
         self.assertIn("beside:", report)
         self.assertNotIn("Ama", report)

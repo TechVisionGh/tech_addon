@@ -68,7 +68,7 @@ class FreshObjectTests(unittest.TestCase):
 
     def test_report_does_not_list_an_item_beside_itself(self):
         focus = fourth_report_layout(chats=2, open_chat=False)
-        self.assertEqual(browser.latest_message(focus)[0], "no_chat")
+        self.assertEqual(browser.latest_message(focus)[0], "preview")
         report = browser.structure_report(focus)
         lines = report.splitlines()
         cell_line = next(i for i, line in enumerate(lines) if line.startswith("ancestor 1:"))

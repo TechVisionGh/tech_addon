@@ -603,7 +603,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         status, message = browser.latest_message(
             api.getFocusObject(), self.last_desktop_anchor, remember=self.remember_desktop_anchor,
         )
-        if message and (message.voice_note or message.media_kind):
+        if status == "preview" and message:
+            ui.message(_("Focused chat preview. {text}").format(text=message.text))
+        elif message and (message.voice_note or message.media_kind):
             ui.message(formatting.media_announcement(message))
         elif message and message.text:
             text = formatting.text_announcement(message.text)

@@ -143,6 +143,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.desktop_activity = None
         self.selected_unread = None
         self.unread_started = 0.0
+        self.unread_rows = {}
+        self.unread_context = None
         self.focus_kind = "other"
         self.vision_job = None
         self.beep_timer = None
@@ -212,6 +214,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     if unread:
                         self.selected_unread = (unread, monotonic())
                         self.unread_started = 0.0
+                        self.unread_rows.clear()
+                        self.unread_context = None
                     self.schedule_refresh()
             else:
                 self.selected_unread = None
@@ -314,7 +318,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     unread = selection
                 else:
                     self.selected_unread = None
-            sample = browser.desktop_sample(anchor, background=stored, unread=unread) if anchor else None
+            if unread and self.unread_context is not None:
+                if self.unread_context[:-1] != (anchor[0], *anchor[1]) or self.unread_context[-1] != browser.identity(anchor[2]):
+                    self.unread_rows.clear()
+                    self.unread_context = None
+                    self.unread_started = 0.0
+            sample = browser.desktop_sample(
+                anchor, background=stored, unread=unread, unread_seen=self.unread_rows,
+            ) if anchor else None
             if stored and sample is not None and sample[0] != self.desktop_tracker.context:
                 sample = None
                 self.desktop_anchor = None
@@ -364,6 +375,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if unread_count:
             if not self.unread_started:
                 self.unread_started = now
+            self.unread_context = active
+            self.unread_rows.update((row.key, row) for row in rows)
+            rows = [self.unread_rows[key] for key in dict.fromkeys(sample.unread_order)
+                    if key in self.unread_rows]
             messages = [row for row in rows if row.incoming][-min(unread_count, 29):]
             spoken = [
                 formatting.media_announcement(row) if row.voice_note or row.media_kind
@@ -372,10 +387,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ]
             spoken = [text for text in spoken if text]
             available = len(spoken)
-            if available < min(unread_count, 29) and now - self.unread_started < 1.8:
+            if available < min(unread_count, 29) and now - self.unread_started < 3.0:
                 return  # Let WhatsApp finish loading the unread rows before speaking.
             self.selected_unread = None
             self.unread_started = 0.0
+            self.unread_rows.clear()
+            self.unread_context = None
             tracker.reset(active)
             tracker.known = tuple(row.key for row in rows)
             if available < unread_count:

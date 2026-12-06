@@ -328,19 +328,30 @@ MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|
 # Media in unlabelled Desktop grid rows can be exposed only as a
 # button. The row may have neither a message text nor a timestamp.
 MEDIA_CONTROL = re.compile(
-    r"^(?:(?:open|view|show|play)\s+(?:the\s+)?)?(photo|image|picture|sticker|video|gif)"
+    r"^(?:(?:open|view|show|play)\s+(?:(?:the|a|an)\s+)?)?(photo|image|picture|sticker|video|gif)"
     r"(?:\s*(?:[,.:]\s*)?[0-2]?\d:[0-5]\d(?:\s*[AP]M)?)?$",
     re.IGNORECASE,
 )
 PICTURE_IN_PICTURE = re.compile(r"^picture[- ]in[- ]picture(?:\b|$)", re.IGNORECASE)
 
 
+NAMED_MEDIA = re.compile(
+    r"^(?:animated\s+)?(?P<kind>sticker|gif)\s+(?:from|by)\s+(?P<sender>.+?)(?:\s+[0-2]?\d:[0-5]\d)?$",
+    re.IGNORECASE,
+)
+EMOJI_SYMBOL = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+EMOJI_ONLY = re.compile(r"^[\s\u200d\ufe0f\U0001F300-\U0001FAFF\u2600-\u27BF]+$")
+
+
 def exposed_media(value, controls, text):
-    match = MEDIA_LABEL.fullmatch(value)
+    match = MEDIA_LABEL.fullmatch(value) or NAMED_MEDIA.fullmatch(value)
     if match:
         return MEDIA_KIND[match["kind"].lower()], clean_sender(match["sender"] or "")
     for item in (*controls, *text):
         name = " ".join(item.split()).strip(" .")
+        named = NAMED_MEDIA.fullmatch(name)
+        if named:
+            return MEDIA_KIND[named["kind"].lower()], clean_sender(named["sender"])
         control = MEDIA_CONTROL.fullmatch(name)
         kind = MEDIA_KIND[control[1].lower()] if control else ""
         if not kind and PICTURE_IN_PICTURE.match(name):
@@ -533,7 +544,8 @@ def grid_message(node, key, budget, latest_only, *, opening=False):
     note = voice.details(value, controls, texts)
     media_kind, sender = exposed_media(value, controls, texts)
     # Date dividers and notices carry no message time or media control.
-    if not (note or media_kind or MESSAGE_TIME.search(value) or (message_body and value)):
+    emoji_only = bool(EMOJI_SYMBOL.search(value) and EMOJI_ONLY.fullmatch(value))
+    if not (note or media_kind or MESSAGE_TIME.search(value) or (message_body and value) or emoji_only):
         return None
     incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
     if not (incoming or latest_only):
@@ -584,7 +596,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
     return Message(str(key), body, bool(incoming))
 
 
-def whatsapp(main, budget, context_key, *, latest_only=False, unread=None):
+def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unread_seen=()):
     desktop = context_key[0] == "whatsapp.desktop"
     header = direct_header(main)
     if header is None and desktop:
@@ -605,10 +617,9 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None):
     rows = []
     text_budget = budget.part(700, 0.18) if latest_only or unread_count else budget.part(360, 0.045)
     row_limit = 1 if latest_only else max(8, min(unread_count + 4, 30))
-    # One pass looks for every known row layout at once, so a layout that
-    # is not in use cannot use up the time limit before the right one.
-    candidates = []
-    best = None
+    # Read mixed row layouts in newest-first order using the same
+    # bounded budget. Picking only one layout can hide stickers or GIFs.
+    order = []
     row_budget = budget.part(800, 0.24) if latest_only or unread_count else budget.part(300, 0.06)
     walker = row_budget.walk(
         main, reverse=True, skip=skip_chrome, stop_at=lambda node: row_kind(node, desktop) is not None)
@@ -617,31 +628,20 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None):
         if kind is None:
             continue
         if unread_count:
-            message = row_message(node, kind, main, desktop, text_budget, latest_only=False, opening=True)
-            if message is not None:
-                rows.append(message)
-                if len(rows) >= row_limit:
-                    break
-            continue
-        if latest_only:
-            message = row_message(node, kind, main, desktop, text_budget, latest_only=True)
-            if message is not None:
-                return Sample((*context_key, pane_id), [message], activity, title)
-            continue
-        candidates.append((kind, node))
-        best = kind if best is None else min(best, kind)
-        if sum(1 for item, _node in candidates if item == best) >= row_limit:
-            break
-    for kind, node in candidates:
-        if kind != best:
-            continue
-        message = row_message(node, kind, main, desktop, text_budget, latest_only)
+            attrs = attributes(node)
+            key = str(attrs.get("data-id") or attrs.get("id") or identity(node))
+            order.append(key)
+            if key in unread_seen:
+                continue
+        message = row_message(node, kind, main, desktop, text_budget, latest_only,
+                              opening=bool(unread_count))
         if message is not None:
             rows.append(message)
-        if len(rows) >= row_limit:
-            break
+            if len(rows) >= row_limit:
+                break
     sample = Sample((*context_key, pane_id), list(reversed(rows)), activity, title)
     sample.unread_count = unread_count
+    sample.unread_order = tuple(reversed(order))
     return sample
 
 
@@ -884,7 +884,7 @@ def desktop_anchor(focus, *, search=False):
     return None
 
 
-def desktop_sample(anchor, *, background=False, latest_only=False, unread=None):
+def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=()):
     try:
         host, context_key, pane, locator = anchor
         if background:
@@ -899,7 +899,7 @@ def desktop_sample(anchor, *, background=False, latest_only=False, unread=None):
                 # temporarily unavailable.
                 pass
         budget = ScanBudget(0.30, 1500) if latest_only else refresh_budget()
-        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread)
+        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
@@ -966,7 +966,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 6", "build: 1.0.1 media-controls-and-unread-retry"]
+    lines = ["Chat Media Access structure report 7", "build: 1.0.1 mixed-media-and-unread"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

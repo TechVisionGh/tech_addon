@@ -148,6 +148,34 @@ class GridTests(unittest.TestCase):
                 self.assertTrue(browser.same_node(target.obj, button))
             self.assertEqual(browser.latest_message(composer)[1].media_kind, kind)
 
+    def test_mixed_text_stickers_gifs_and_emoji_are_announced_automatically(self):
+        composer, rows, _ = grid_chat()
+        tracker = Tracker()
+        sample = browser.snapshot(composer)
+        tracker.update(sample[0], sample[1], 0)
+        append(rows, labelled_row("Ama hello 03:27"))
+        for role, name in ((Role.BUTTON, "Sticker from Ama"), (Role.BUTTON, "Play a GIF"),
+                           (Role.STATICTEXT, "😂")):
+            append(rows, Node(Role.TABLEROW, children=[Node(role, name)]))
+        sample = browser.snapshot(composer)
+        tracker.update(sample[0], sample[1], 1, media_announcement=formatting.media_announcement,
+                       text_announcement=formatting.text_announcement)
+        self.assertEqual(list(tracker.pending), ["Ama hello", "Sticker from Ama.", "GIF.", "😂"])
+
+    def test_unread_retry_skips_rows_it_has_already_decoded(self):
+        composer, rows, _ = grid_chat()
+        for n in range(4):
+            append(rows, bubble(f"Unread {n}", "03:27"))
+        anchor = browser.desktop_anchor(composer)
+        unread = ("Ama Mensah", 4)
+        first = browser.desktop_sample(anchor, unread=unread)
+        newest = first[1][-1]
+        retry = browser.desktop_sample(anchor, unread=unread, unread_seen={newest.key})
+        self.assertNotIn(newest.key, [row.key for row in retry[1]])
+        self.assertEqual(retry.unread_order[-1], newest.key)
+        self.assertEqual([row.text for row in retry[1] if row.incoming][-3:],
+                         [f"Unread {n} 03:27" for n in range(3)])
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

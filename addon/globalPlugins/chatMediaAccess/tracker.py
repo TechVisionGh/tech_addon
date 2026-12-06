@@ -20,6 +20,9 @@ class Tracker:
     def __init__(self):
         self.context = None
         self.known = ()
+        self.previous_rows = ()
+        self.awaiting = set()
+        self.continuity = ""
         self.pending = deque(maxlen=30)
         self.history = deque(maxlen=30)
         self.streams = {}
@@ -31,6 +34,9 @@ class Tracker:
     def reset(self, context=None):
         self.context = context
         self.known = ()
+        self.previous_rows = ()
+        self.awaiting = set()
+        self.continuity = ""
         self.pending.clear()
         self.history.clear()
         self.streams.clear()
@@ -38,44 +44,52 @@ class Tracker:
         self.last_activity_at = 0.0
 
     def update(self, context, messages, now, *, assistant=False, generating=False,
-               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None):
+               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None, continuity=""):
         keys = tuple(message.key for message in messages)
-        if context != self.context:
+        changed_chat = bool(continuity and self.continuity and continuity != self.continuity)
+        if context != self.context or changed_chat:
             self.reset(context)
             self.known = keys
+            self.previous_rows = tuple(messages)
+            self.continuity = continuity
             return
         if not keys:
             return
-        # Require a previous tail anchor. Rescans after reloads or large
-        # jumps silently establish a new baseline.
         old_keys = set(self.known)
         anchor = max((i for i, key in enumerate(keys) if key in old_keys), default=-1)
+        if anchor < 0 and not assistant and continuity and continuity == self.continuity:
+            anchor = self.text_anchor(messages)
+        self.continuity = continuity or self.continuity
         if anchor < 0:
-            # A different chat in the same pane, or a reload. Speech still
-            # waiting from the previous view must stay quiet.
             self.streams.clear()
+            self.awaiting.clear()
             if self.known:
                 self.pending.clear()
         else:
-            for message in messages[anchor + 1:]:
-                if message.key in old_keys:
+            waiting = self.awaiting.intersection(keys)
+            self.awaiting.clear()
+            for i, message in enumerate(messages):
+                if message.key not in waiting and (i <= anchor or message.key in old_keys):
                     continue
                 if not message.incoming:
                     if not assistant and outgoing_announcement:
                         text = outgoing_announcement(message)
                         if text:
                             self.record(text)
-                    continue
-                if message.incoming:
-                    if assistant:
-                        self.streams[message.key] = ("", now, "", False)
-                    elif (message.voice_note or message.media_kind) and media_announcement is not None:
-                        self.record(media_announcement(message))
-                    elif message.text:
-                        text = text_announcement(message.text) if text_announcement else message.text
-                        if text:
-                            self.record(text)
+                        else:
+                            self.awaiting.add(message.key)
+                elif assistant:
+                    self.streams[message.key] = ("", now, "", False)
+                elif (message.voice_note or message.media_kind) and media_announcement is not None:
+                    self.record(media_announcement(message))
+                elif message.text:
+                    text = text_announcement(message.text) if text_announcement else message.text
+                    if text:
+                        self.record(text)
+                else:
+                    self.awaiting.add(message.key)
         self.known = keys
+        self.previous_rows = tuple(messages)
         if not assistant:
             return
 
@@ -103,6 +117,18 @@ class Tracker:
                         self.record(segment.strip())
                         spoken += segment
             self.streams[key] = (current, changed, spoken, finished)
+
+    def text_anchor(self, messages):
+        # WhatsApp sometimes rebuilds the accessible row objects after a
+        # send. Exact, unique text across checks can re-establish the tail
+        # once the caller has verified that the conversation title matches.
+        previous = [(row.incoming, row.text) for row in self.previous_rows
+                    if row.text and not (row.voice_note or row.media_kind)]
+        current = [(row.incoming, row.text) if row.text and not (row.voice_note or row.media_kind)
+                   else None for row in messages]
+        return max((i for i, value in enumerate(current)
+                    if value and previous.count(value) == 1 and current.count(value) == 1),
+                   default=-1)
 
     def new_activity(self, activity, now):
         if activity is None:

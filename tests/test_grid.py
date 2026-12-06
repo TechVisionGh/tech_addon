@@ -404,6 +404,37 @@ class GridTests(unittest.TestCase):
                     document.value = "https://example.org/"
                     self.assertIsNone(browser.background_web_typing(saved))
 
+    def test_latest_received_skips_a_more_recent_sent_message(self):
+        composer, _, _ = grid_chat()
+        status, message = browser.latest_message(composer, incoming_only=True)
+        self.assertEqual((status, message.text, message.incoming), ("ok", "Hello there 03:24", True))
+
+    def test_sent_message_is_announced_when_text_arrives_after_the_row(self):
+        tracker = Tracker()
+        old = browser.Message("older", "Earlier 03:25", True)
+        sent = browser.Message("sent", "", False)
+        tracker.update("chat", [old], 0, continuity="group")
+        tracker.update("chat", [old, sent], 1, continuity="group",
+                       outgoing_announcement=formatting.outgoing_announcement)
+        complete = browser.Message("sent", "You: Sent text 03:26", False)
+        for now in (2, 3):
+            tracker.update("chat", [old, complete], now, continuity="group",
+                           outgoing_announcement=formatting.outgoing_announcement)
+        self.assertEqual(list(tracker.pending), ["You sent: Sent text"])
+
+    def test_same_chat_rebuilt_after_send_recovers_from_changed_accessible_ids(self):
+        tracker = Tracker()
+        tracker.update("pane", [browser.Message("old-id", "Earlier 03:25", True)], 0,
+                       continuity="group")
+        rows = [browser.Message("replacement-id", "Earlier 03:25", True),
+                browser.Message("sent", "New message 03:26", False)]
+        tracker.update("pane", rows, 1, continuity="group",
+                       outgoing_announcement=formatting.outgoing_announcement)
+        self.assertEqual(list(tracker.pending), ["You sent: New message"])
+        tracker.update("pane", rows + [browser.Message("extra", "Older history", True)], 2,
+                       continuity="other group", outgoing_announcement=formatting.outgoing_announcement)
+        self.assertFalse(tracker.pending)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

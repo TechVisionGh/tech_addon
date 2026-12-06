@@ -453,6 +453,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 streaming=settings["streaming"], media_announcement=formatting.media_announcement,
                 text_announcement=formatting.text_announcement,
                 outgoing_announcement=formatting.outgoing_announcement if settings["announceOutgoing"] else None,
+                continuity=title.casefold() if not assistant else "",
             )
         for text in tracker.take_recorded():
             self.history.append(formatting.history_entry(title, text))
@@ -811,11 +812,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def remember_desktop_anchor(self, anchor):
         self.last_desktop_anchor = anchor
 
-    @script(description=_("Read the newest message in the open WhatsApp chat"),
+    @script(description=_("Read the newest received message in the open WhatsApp chat"),
             category=CATEGORY, gesture="kb:NVDA+f6")
     def script_lastChatMessage(self, gesture):
         status, message = browser.latest_message(
-            api.getFocusObject(), self.last_desktop_anchor, remember=self.remember_desktop_anchor,
+            api.getFocusObject(), self.last_desktop_anchor, remember=self.remember_desktop_anchor, incoming_only=True,
         )
         if status == "preview" and message:
             ui.message(_("Focused chat preview. {text}").format(text=message.text))
@@ -830,7 +831,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         elif status == "no_chat":
             ui.message(_("No open chat was found in WhatsApp. Open a chat and try again."))
         else:
-            ui.message(_("The open chat was found, but its newest message could not be read. "
+            ui.message(_("The open chat was found, but no received message could be read. "
                          "Choose Copy a chat structure report from the NVDA+F8 menu "
                          "and send it to Tech Vision GH."))
 

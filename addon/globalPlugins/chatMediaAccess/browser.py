@@ -611,7 +611,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
     return Message(str(key), body, bool(incoming))
 
 
-def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unread_seen=(), include_outgoing=False):
+def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unread_seen=(), include_outgoing=False, incoming_only=False):
     desktop = context_key[0] == "whatsapp.desktop"
     header = direct_header(main)
     if header is None and desktop:
@@ -651,7 +651,7 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
                 continue
         message = row_message(node, kind, main, desktop, text_budget, latest_only,
                               opening=bool(unread_count), include_outgoing=include_outgoing)
-        if message is not None:
+        if message is not None and (not incoming_only or message.incoming):
             rows.append(message)
             if len(rows) >= row_limit:
                 break
@@ -804,8 +804,8 @@ def find_conversation(focus, budget=None):
     return host, (root.windowHandle, identity(root), path), pane
 
 
-def anchor_message(anchor):
-    sample = desktop_sample(anchor, background=True, latest_only=True)
+def anchor_message(anchor, *, incoming_only=False):
+    sample = desktop_sample(anchor, background=True, latest_only=True, incoming_only=incoming_only)
     if sample and sample[1]:
         return sample[1][-1]
     return None
@@ -851,7 +851,7 @@ def matching_unread_count(title, unread):
     return count if title and normalize(title) == normalize(expected) else 0
 
 
-def latest_message(focus, anchor=None, *, remember=None):
+def latest_message(focus, anchor=None, *, remember=None, incoming_only=False):
     """Return (status, message). status: ok, preview, no_whatsapp, no_chat or unreadable.
 
     Pressed on request, so the search may take longer than automatic checks.
@@ -868,7 +868,7 @@ def latest_message(focus, anchor=None, *, remember=None):
         if active is None and anchor is not None and (not in_whatsapp or same_document):
             # The chat used last, found while focus was in it, is the fastest
             # and most reliable route from the chat list or another app.
-            message = anchor_message(anchor)
+            message = anchor_message(anchor, incoming_only=incoming_only)
             if message is not None:
                 return "ok", message
         if active is None and in_whatsapp:
@@ -881,7 +881,7 @@ def latest_message(focus, anchor=None, *, remember=None):
         host, context_key, pane = active
         if remember is not None and host == "whatsapp.desktop":
             remember(anchor_for(active))
-        snapshot = whatsapp(pane, ScanBudget(0.30, 1500), (host, *context_key), latest_only=True)
+        snapshot = whatsapp(pane, ScanBudget(0.30, 1500), (host, *context_key), latest_only=True, incoming_only=incoming_only)
         if snapshot and snapshot[1]:
             return "ok", snapshot[1][-1]
         preview = chat_list_preview(focus) if in_whatsapp else None
@@ -957,7 +957,7 @@ def background_web_typing(saved):
         return None
 
 
-def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=(), include_outgoing=False):
+def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=(), include_outgoing=False, incoming_only=False):
     try:
         host, context_key, pane, locator = anchor
         if background:
@@ -972,7 +972,7 @@ def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, 
                 # temporarily unavailable.
                 pass
         budget = ScanBudget(0.30, 1500) if latest_only else refresh_budget()
-        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing)
+        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing, incoming_only=incoming_only)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
@@ -1061,7 +1061,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 18", "build: 1.0.1 background-web-typing"]
+    lines = ["Chat Media Access structure report 19", "build: 1.0.1 sent-message-and-latest-reply"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

@@ -33,6 +33,7 @@ Published by **Tech Vision GH** under GPL-2.0-or-later. See [the license](addon/
 ## 1.0.1
 
 - Group chats: messages and typing are now announced in groups. Before, a group's participant list was taken as the chat name, and checks were dropped while someone typed, so messages were missed. Two or more people typing and senders shown as "~ Name" are handled.
+- NVDA+F6 and announcements: the open chat is now found from anywhere in WhatsApp, including the chat list, instead of only from inside the conversation. NVDA+F6 also works from other apps using the WhatsApp Desktop chat used last, and says why when it cannot read a message. Describing focused media now works on WhatsApp Web.
 - Speed: nothing is scanned while detection is off or paused. A focused WhatsApp chat is checked when it changes and at least once a second, and a background chat every 2 seconds. Each check shares one strict time limit.
 - Reliability: unexpected errors in events and checks are caught, logged once in full, then kept out of the log.
 - History: the last 50 announcements are kept for the session with the chat name, readable from any app, with a new Clear recent announcements command.

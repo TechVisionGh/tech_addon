@@ -493,23 +493,99 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
     return Sample((*context_key, pane_id), list(reversed(rows)), activity, title)
 
 
-def latest_whatsapp_message(focus):
+def is_main_pane(node):
+    attrs = attributes(node)
+    return (attrs.get("id") == "main" or attrs.get("tag") == "main"
+            or getattr(node, "landmark", None) == "main")
+
+
+def has_footer_child(node):
+    return any(attributes(child).get("tag") == "footer" for child in siblings(node.firstChild))
+
+
+def whatsapp_root(focus):
+    """The WhatsApp document holding focus, wherever focus is inside it."""
+    desktop = is_desktop(focus)
+    if not desktop and app_name(focus) not in BROWSERS:
+        return None, None
+    top = None
+    for node in ancestors(focus):
+        if node.role == Role.DOCUMENT:
+            if desktop:
+                return "whatsapp.desktop", node
+            url = urlsplit(node.value or "")
+            if url.scheme == "https" and url.hostname == "web.whatsapp.com":
+                return url.hostname, node
+            return None, None
+        if desktop and (app_name(node) in DESKTOP_APPS or app_name(node) == "msedgewebview2"):
+            top = node
+    if desktop:
+        root = getattr(getattr(focus, "treeInterceptor", None), "rootNVDAObject", None)
+        return "whatsapp.desktop", root or top
+    return None, None
+
+
+def find_conversation(focus, budget=None):
+    """Locate the open chat from anywhere in WhatsApp, such as the chat list.
+
+    Returns the same (host, context key, pane) shape as context().
+    """
+    host, root = whatsapp_root(focus)
+    if root is None or not identity(root):
+        return None
+    budget = budget or ScanBudget(0.3, 1500)
+    fallback = None
+    for node in budget.walk(root, skip=lambda n: attributes(n).get("id") == "side"):
+        if is_main_pane(node) and direct_header(node) is not None:
+            pane = node
+            break
+        # Only the open conversation has a message box footer under its header.
+        if fallback is None and direct_header(node) is not None and has_footer_child(node):
+            fallback = node
+    else:
+        pane = fallback
+    if pane is None:
+        return None
+    if host == "whatsapp.desktop":
+        return host, (root.windowHandle, identity(root)), pane
+    path = urlsplit(root.value or "").path
+    return host, (root.windowHandle, identity(root), path), pane
+
+
+def latest_message(focus, anchor=None):
+    """Return (status, message). status: ok, no_whatsapp, no_chat or unreadable."""
     try:
         active = context(focus)
-        if active is None or not active[0].startswith("whatsapp."):
-            return None
+        if active is not None and not active[0].startswith("whatsapp."):
+            active = None
+        if active is None:
+            active = find_conversation(focus)
+        if active is None and whatsapp_root(focus)[1] is None and anchor is not None:
+            # Focus is in another app: use the WhatsApp Desktop chat seen last.
+            sample = desktop_sample(anchor, background=True, latest_only=True)
+            if sample and sample[1]:
+                return "ok", sample[1][-1]
+            return ("unreadable" if sample is not None else "no_whatsapp"), None
+        if active is None:
+            return ("no_chat" if whatsapp_root(focus)[1] is not None else "no_whatsapp"), None
         host, context_key, pane = active
         snapshot = whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=True)
         if snapshot and snapshot[1]:
-            return snapshot[1][-1]
+            return "ok", snapshot[1][-1]
+        return "unreadable", None
     except (AttributeError, COMError, RuntimeError, ValueError):
-        pass
-    return None
+        return "unreadable", None
 
 
-def desktop_anchor(focus):
+def latest_whatsapp_message(focus):
+    return latest_message(focus)[1]
+
+
+def desktop_anchor(focus, *, search=False):
     try:
         active = context(focus)
+        if active is None and search:
+            active = find_conversation(focus)
         if active and active[0] == "whatsapp.desktop":
             pane = active[2]
             handle = getattr(pane, "event_windowHandle", None) or pane.windowHandle
@@ -521,7 +597,7 @@ def desktop_anchor(focus):
     return None
 
 
-def desktop_sample(anchor, *, background=False):
+def desktop_sample(anchor, *, background=False, latest_only=False):
     try:
         host, context_key, pane, locator = anchor
         if background:
@@ -535,7 +611,7 @@ def desktop_sample(anchor, *, background=False):
                 # Retain the existing IA2 pane when a fresh lookup is
                 # temporarily unavailable.
                 pass
-        return whatsapp(pane, refresh_budget(), (host, *context_key))
+        return whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=latest_only)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 

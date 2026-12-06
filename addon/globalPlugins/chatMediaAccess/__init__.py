@@ -52,6 +52,8 @@ IDLE_MS = 1000
 BACKGROUND_MS = 2000
 BACKGROUND_SECONDS = BACKGROUND_MS / 1000
 MIN_GAP_SECONDS = 0.3
+# Searching the whole WhatsApp window is slower, so it is rationed.
+SEARCH_SECONDS = 5
 HISTORY_SIZE = 50
 
 
@@ -137,6 +139,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.current_tracker = self.tracker
         self.history = deque(maxlen=HISTORY_SIZE)
         self.desktop_anchor = None
+        self.last_desktop_anchor = None
         self.desktop_activity = None
         self.focus_kind = "other"
         self.vision_job = None
@@ -147,6 +150,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.refresh_queued = False
         self.last_refresh_at = 0.0
         self.last_background_at = 0.0
+        self.last_search_at = 0.0
         self.background_due = False
         self.last_caret = 0.0
         self.paused = False
@@ -169,6 +173,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.history.clear()
         self.last_description = None
         self.desktop_anchor = None
+        self.last_desktop_anchor = None
         super().terminate()
 
     # Errors and state
@@ -280,10 +285,22 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self.tracker.reset()
             self.current_tracker = self.desktop_tracker
             anchor = browser.desktop_anchor(focus)
-            sample = browser.desktop_sample(anchor) if anchor else None
+            stored = False
+            if anchor is None:
+                # Focus is outside the conversation, such as on the chat list.
+                if self.desktop_anchor is not None:
+                    anchor, stored = self.desktop_anchor, True
+                elif monotonic() - self.last_search_at >= SEARCH_SECONDS:
+                    self.last_search_at = monotonic()
+                    anchor = browser.desktop_anchor(focus, search=True)
+            sample = browser.desktop_sample(anchor, background=stored) if anchor else None
+            if stored and sample is not None and sample[0] != self.desktop_tracker.context:
+                sample = None
+                self.desktop_anchor = None
             self.ready = bool(sample and sample[1])
             if sample is not None:
                 self.desktop_anchor = anchor
+                self.last_desktop_anchor = anchor
                 self.process(self.desktop_tracker, sample, settings, announce=announce)
             return
 
@@ -577,13 +594,20 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     @script(description=_("Read the newest message in the open WhatsApp chat"),
             category=CATEGORY, gesture="kb:NVDA+f6")
     def script_lastChatMessage(self, gesture):
-        message = browser.latest_whatsapp_message(api.getFocusObject())
+        status, message = browser.latest_message(api.getFocusObject(), self.last_desktop_anchor)
         if message and (message.voice_note or message.media_kind):
             ui.message(formatting.media_announcement(message))
         elif message and message.text:
             ui.message(formatting.text_announcement(message.text))
+        elif status == "no_whatsapp":
+            ui.message(_("WhatsApp is not in focus. Open a chat in WhatsApp Desktop, "
+                         "or WhatsApp Web in Chrome or Edge, and try again."))
+        elif status == "no_chat":
+            ui.message(_("No open chat was found in WhatsApp. Open a chat and try again."))
         else:
-            ui.message(_("The newest message is unavailable. Focus the open WhatsApp conversation."))
+            ui.message(_("The open chat was found, but its newest message could not be read. "
+                         "Choose Copy a chat structure report from the NVDA+F8 menu "
+                         "and send it to Tech Vision GH."))
 
     @script(description=_("Read the latest announcement"), category=CATEGORY)
     def script_latest(self, gesture):

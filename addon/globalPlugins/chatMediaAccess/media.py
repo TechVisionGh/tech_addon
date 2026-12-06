@@ -59,12 +59,15 @@ def target_in(container, budget, *, picker=False):
 
 def selection(focus, *, latest=False):
     try:
-        if not browser.is_desktop(focus):
-            active = browser.context(focus)
-            if not active or active[0] != "web.whatsapp.com":
-                return None
-        else:
-            active = browser.context(focus)
+        active = browser.context(focus)
+        if active is not None and not active[0].startswith("whatsapp."):
+            active = None
+        if active is None and latest:
+            # The chat list can have focus while a chat is open beside it.
+            active = browser.find_conversation(focus)
+        if browser.whatsapp_root(focus)[1] is None:
+            # Only WhatsApp Desktop or web.whatsapp.com, never other sites.
+            return None
         # On request only, but still bounded so NVDA never freezes.
         budget = browser.ScanBudget(0.25, 800)
         if latest and active:

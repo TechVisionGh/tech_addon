@@ -158,7 +158,7 @@ class ScanBudget:
 
 def refresh_budget():
     """One limit for a whole automatic check, so NVDA stays responsive."""
-    return ScanBudget(0.09, 450)
+    return ScanBudget(0.09, 600)
 
 
 def label(node):
@@ -407,6 +407,115 @@ def whatsapp_header(header, budget):
     return title, activity
 
 
+ROW_MARKED, ROW_STANDARD, ROW_GRID, ROW_LOOSE = range(4)
+# Outgoing messages carry a delivery status icon.
+STATUS_WORDS = {"read", "delivered", "sent", "pending", "msg-dblcheck", "msg-check", "msg-time"}
+
+
+def skip_chrome(node):
+    return attributes(node).get("tag") in {"header", "footer"}
+
+
+def row_kind(node, desktop):
+    """Which known message row layout this node is, or None."""
+    attrs = attributes(node)
+    if desktop and marked_desktop_row(node):
+        value = desktop_message_label(node)
+        if MESSAGE_TIME.search(value) or voice.VOICE.search(value):
+            return ROW_MARKED
+    if whatsapp_direction(attrs) is not None:
+        return ROW_STANDARD
+    # Newer WhatsApp builds expose the conversation as a grid of rows
+    # with no label or class on the row itself.
+    if node.role == getattr(Role, "TABLEROW", None):
+        return ROW_GRID
+    if desktop and desktop_row(node, desktop_message_label(node)):
+        return ROW_LOOSE
+    return None
+
+
+def grid_scan(row, budget):
+    """Read a grid row in one walk: text, buttons, leaf labels and direction."""
+    lines, controls, texts = [], [], []
+    direction = None
+    for node in budget.walk(row, skip=lambda n: n is not row and n.role in {Role.EDITABLETEXT, Role.TOOLBAR}):
+        if node is row:
+            continue
+        if direction is None:
+            direction = whatsapp_direction(attributes(node))
+        name = label(node)
+        if not name:
+            continue
+        if name.casefold() in STATUS_WORDS:
+            # Only outgoing messages show a delivery status.
+            direction = False if direction is None else direction
+            continue
+        if node.role in {Role.BUTTON, Role.MENUBUTTON}:
+            controls.append(name)
+        elif node.role in {Role.STATICTEXT, Role.GRAPHIC}:
+            texts.append(name)
+        if not node.firstChild and node.role in {Role.STATICTEXT, Role.GRAPHIC, Role.LINK, Role.HEADING}:
+            lines.append(name)
+    return " ".join(lines)[:6000], direction, controls, texts
+
+
+def grid_message(node, key, budget, latest_only):
+    text, direction, controls, texts = grid_scan(node, budget.part(60, 0.02))
+    value = USAGE_HINT.sub("", label(node) or text).strip(" ,.;")
+    # Date dividers and notices such as "Ama added Kofi" carry no time.
+    if not value or not (MESSAGE_TIME.search(value) or voice.VOICE.search(value)):
+        return None
+    incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
+    if not (incoming or latest_only):
+        return Message(str(key), "", False)
+    note = voice.details(value, controls, texts)
+    if note is not None:
+        sender, seconds = note
+        return Message(str(key), incoming=bool(incoming), voice_note=True,
+                       sender=sender, duration_seconds=seconds)
+    media_kind, sender = exposed_media(value, controls, texts)
+    if media_kind:
+        return Message(str(key), value, bool(incoming), sender=sender, media_kind=media_kind)
+    return Message(str(key), value, bool(incoming))
+
+
+def row_message(node, kind, main, desktop, text_budget, latest_only):
+    attrs = attributes(node)
+    key = attrs.get("data-id") or attrs.get("id") or identity(node)
+    if not key:
+        return None
+    direction = whatsapp_direction(attrs)
+    value = desktop_message_label(node) if desktop else ""
+    if kind == ROW_GRID:
+        return grid_message(node, key, text_budget, latest_only)
+    if direction is None and not value:
+        return None
+    if desktop and direction is None:
+        # Direction can be on the row wrapper instead of the
+        # focusable object inside it.
+        for index, parent in enumerate(ancestors(node.parent)):
+            if index >= 3 or parent == main:
+                break
+            direction = whatsapp_direction(attributes(parent))
+            if direction is not None:
+                break
+    incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
+    if not (incoming or latest_only):
+        return Message(str(key), "", False)
+    value = USAGE_HINT.sub("", value).strip(" ,.;")
+    controls, text = voice_labels(node, text_budget)
+    note = voice.details(value, controls, text)
+    if note is not None:
+        sender, seconds = note
+        return Message(str(key), incoming=bool(incoming), voice_note=True,
+                       sender=sender, duration_seconds=seconds)
+    media_kind, sender = exposed_media(value, controls, text)
+    body = (value or text_from(node, text_budget))[:6000]
+    if media_kind:
+        return Message(str(key), body, bool(incoming), sender=sender, media_kind=media_kind)
+    return Message(str(key), body, bool(incoming))
+
+
 def whatsapp(main, budget, context_key, *, latest_only=False):
     desktop = context_key[0] == "whatsapp.desktop"
     header = direct_header(main)
@@ -425,70 +534,29 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
     if not pane_id:
         return None
     rows = []
-
-    def skip_chrome(node):
-        return attributes(node).get("tag") in {"header", "footer"}
-
-    def is_standard_row(node):
-        return whatsapp_direction(attributes(node)) is not None
-
-    # Prefer the exact accessible row marker on Desktop. It exposes
-    # the full spoken label and avoids collecting nested duplicate rows.
-    def is_marked_row(node):
-        value = desktop_message_label(node)
-        return marked_desktop_row(node) and bool(MESSAGE_TIME.search(value) or voice.VOICE.search(value))
-
-    row_matchers = (
-        (is_marked_row, is_standard_row, lambda node: desktop_row(node, desktop_message_label(node)))
-        if desktop else (is_standard_row,)
-    )
-    text_budget = budget.part(200, 0.04)
-    row_limit = 1 if latest_only else 10
-    for is_row in row_matchers:
-        for node in budget.part(300, 0.06).walk(main, reverse=True, skip=skip_chrome, stop_at=is_row):
-            if not is_row(node):
-                continue
-            attrs = attributes(node)
-            direction = whatsapp_direction(attrs)
-            value = desktop_message_label(node) if desktop else ""
-            if direction is None and not value:
-                continue
-            key = attrs.get("data-id") or attrs.get("id") or identity(node)
-            if not key:
-                continue
-            if desktop and direction is None:
-                # Direction can be on the row wrapper instead of the
-                # focusable object inside it.
-                for index, parent in enumerate(ancestors(node.parent)):
-                    if index >= 3 or parent == main:
-                        break
-                    direction = whatsapp_direction(attributes(parent))
-                    if direction is not None:
-                        break
-            incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
-            body = ""
-            if incoming or latest_only:
-                value = USAGE_HINT.sub("", value).strip(" ,.;")
-                controls, text = voice_labels(node, text_budget)
-                note = voice.details(value, controls, text)
-                if note is not None:
-                    sender, seconds = note
-                    rows.append(Message(str(key), incoming=bool(incoming), voice_note=True,
-                                        sender=sender, duration_seconds=seconds))
-                    if len(rows) >= row_limit:
-                        break
-                    continue
-                kind, sender = exposed_media(value, controls, text)
-                body = (value or text_from(node, text_budget))[:6000]
-                if kind:
-                    rows.append(Message(str(key), body, bool(incoming), sender=sender, media_kind=kind))
-                    if len(rows) >= row_limit:
-                        break
-                    continue
-            rows.append(Message(str(key), body, bool(incoming)))
-            if len(rows) >= row_limit:
-                break
-        if rows:
+    text_budget = budget.part(360, 0.045)
+    row_limit = 1 if latest_only else 8
+    # One pass looks for every known row layout at once, so a layout that
+    # is not in use cannot use up the time limit before the right one.
+    candidates = []
+    best = None
+    walker = budget.part(300, 0.06).walk(
+        main, reverse=True, skip=skip_chrome, stop_at=lambda node: row_kind(node, desktop) is not None)
+    for node in walker:
+        kind = row_kind(node, desktop)
+        if kind is None:
+            continue
+        candidates.append((kind, node))
+        best = kind if best is None else min(best, kind)
+        if sum(1 for item, _node in candidates if item == best) >= row_limit:
+            break
+    for kind, node in candidates:
+        if kind != best:
+            continue
+        message = row_message(node, kind, main, desktop, text_budget, latest_only)
+        if message is not None:
+            rows.append(message)
+        if len(rows) >= row_limit:
             break
     return Sample((*context_key, pane_id), list(reversed(rows)), activity, title)
 
@@ -637,7 +705,9 @@ REPORT_WORDS = {
     "options", "press", "enter", "online", "last", "seen", "transcript", "play",
     "pause", "people", "participants", "from", "sent", "by", "view", "once",
     "am", "pm", "group", "info", "click", "here", "unread", "messages", "today",
-    "yesterday", "header", "footer", "main",
+    "yesterday", "header", "footer", "main", "read", "delivered", "pending", "react",
+    "reply", "forward", "edited", "deleted", "this", "was", "msg", "dblcheck", "check",
+    "time", "contact", "details", "profile", "menu", "search", "call", "starred", "pinned",
 }
 REPORT_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
@@ -648,43 +718,74 @@ def mask(text):
     return re.sub(r"\d", "9", text)[:120]
 
 
+def role_name(node):
+    role = getattr(node, "role", None)
+    return getattr(role, "name", role)
+
+
+def report_line(node, depth):
+    attrs = attributes(node)
+    classes = " ".join(c for c in attrs.get("class", "").split() if not c.startswith("x"))
+    extra = " ".join(f"{key}={mask(str(attrs[key]))}" for key in ("xml-roles", "live", "id")
+                     if attrs.get(key))
+    return (f"{'  ' * min(depth, 14)}{role_name(node)} tag={attrs.get('tag', '')} "
+            f"class={classes[:60]} {extra} label={mask(label(node))!r}").rstrip()
+
+
+def report_tree(root, budget, lines, *, max_depth=12):
+    depths = {identity(root): 0}
+    for node in budget.walk(root):
+        parent = getattr(node, "parent", None)
+        depth = 0 if node is root else depths.get(identity(parent), 0) + 1
+        depths[identity(node)] = depth
+        if depth <= max_depth:
+            lines.append(report_line(node, depth))
+
+
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = []
+    lines = ["Chat Media Access structure report 2"]
     try:
-        active = context(focus)
-        lines.append(f"app: {app_name(focus)}")
-        lines.append(f"desktop: {is_desktop(focus)}")
+        active = context(focus) or find_conversation(focus)
+        lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")
         if active is None:
             lines.append("context: not recognized")
             for depth, node in enumerate(ancestors(focus)):
-                attrs = attributes(node)
-                lines.append(f"ancestor {depth}: role={node.role} tag={attrs.get('tag', '')} "
-                             f"id={mask(attrs.get('id', ''))} class={attrs.get('class', '')[:80]}")
+                lines.append(f"ancestor {depth}: " + report_line(node, 0))
             return "\n".join(lines)
         host, _context_key, pane = active
+        desktop = host == "whatsapp.desktop"
         lines.append(f"context: {host}")
-        budget = budget or ScanBudget(0.5, 400)
-        depths = {identity(pane): 0}
-        for node in budget.walk(pane):
-            parent = getattr(node, "parent", None)
-            depth = depths.get(identity(parent), -1) + 1 if node is not pane else 0
-            depths[identity(node)] = depth
-            attrs = attributes(node)
-            interesting = (attrs.get("tag") in {"header", "footer"} or marked_desktop_row(node)
-                           or whatsapp_direction(attrs) is not None
-                           or attrs.get("live") or node.role in {Role.HEADING, Role.LISTITEM})
-            if not interesting and depth > 6:
-                continue
-            direction = whatsapp_direction(attrs)
-            lines.append(
-                f"{'  ' * min(depth, 12)}role={node.role} tag={attrs.get('tag', '')} "
-                f"class={' '.join(c for c in attrs.get('class', '').split() if not c.startswith('x'))[:60]} "
-                f"marked={marked_desktop_row(node)} direction={direction} "
-                f"label={mask(label(node))!r}"
-            )
-        if not budget.available():
-            lines.append("(report limit reached)")
+        lines.append("pane children:")
+        for child in siblings(pane.firstChild):
+            lines.append(report_line(child, 1))
+        header = direct_header(pane)
+        if header is not None:
+            lines.append("header:")
+            report_tree(header, ScanBudget(0.1, 40), lines, max_depth=6)
+        rows = []
+        kinds = {}
+        for node in ScanBudget(0.2, 600).walk(pane, reverse=True, skip=skip_chrome,
+                                              stop_at=lambda n: row_kind(n, desktop) is not None):
+            kind = row_kind(node, desktop)
+            if kind is not None:
+                rows.append(node)
+                kinds[kind] = kinds.get(kind, 0) + 1
+                if len(rows) >= 3:
+                    break
+        names = {ROW_MARKED: "marked", ROW_STANDARD: "standard", ROW_GRID: "grid", ROW_LOOSE: "loose"}
+        lines.append("row layouts found: " + (", ".join(f"{names[k]}={v}" for k, v in kinds.items()) or "none"))
+        for index, row in enumerate(rows, 1):
+            lines.append(f"row {index} (newest first):")
+            report_tree(row, ScanBudget(0.1, 60), lines)
+            message = row_message(row, row_kind(row, desktop), pane, desktop, ScanBudget(0.1, 200), True)
+            if message is not None:
+                lines.append(f"  read as: incoming={message.incoming} voice={message.voice_note} "
+                             f"media={message.media_kind or '-'} text={mask(message.text)!r}")
+            else:
+                lines.append("  read as: skipped")
+        status, _message = latest_message(focus)
+        lines.append(f"newest message status: {status}")
     except (AttributeError, COMError, RuntimeError, ValueError) as error:
         lines.append(f"error: {type(error).__name__}")
     return "\n".join(lines)

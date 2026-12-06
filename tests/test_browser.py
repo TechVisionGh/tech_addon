@@ -11,7 +11,7 @@ test_package = ModuleType("_chat_media_browser_test")
 test_package.__path__ = [str(plugins)]
 roles = (
     "BUTTON MENUBUTTON EDITABLETEXT TOOLBAR DOCUMENT STATICTEXT GRAPHIC LINK "
-    "HEADING ARTICLE SECTION LISTITEM TABLE TABLECELL"
+    "HEADING ARTICLE SECTION LISTITEM TABLE TABLECELL TABLEROW"
 ).split()
 Role = SimpleNamespace(**{role: role for role in roles})
 State = SimpleNamespace(EDITABLE="editable")

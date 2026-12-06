@@ -598,7 +598,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if message and (message.voice_note or message.media_kind):
             ui.message(formatting.media_announcement(message))
         elif message and message.text:
-            ui.message(formatting.text_announcement(message.text))
+            text = formatting.text_announcement(message.text)
+            ui.message(text if message.incoming else _("You: {text}").format(text=text))
         elif status == "no_whatsapp":
             ui.message(_("WhatsApp is not in focus. Open a chat in WhatsApp Desktop, "
                          "or WhatsApp Web in Chrome or Edge, and try again."))

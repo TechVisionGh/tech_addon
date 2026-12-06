@@ -33,6 +33,7 @@ Published by **Tech Vision GH** under GPL-2.0-or-later. See [the license](addon/
 ## 1.0.1
 
 - Group chats: messages and typing are now announced in groups. Before, a group's participant list was taken as the chat name, and checks were dropped while someone typed, so messages were missed. Two or more people typing and senders shown as "~ Name" are handled.
+- Newer WhatsApp Desktop layout: messages shown as grid rows without labels, as in current WhatsApp Desktop builds, are now read. Direction comes from the in or out marker or the delivery status icon, and date dividers and notices are skipped. All layouts are found in one pass so an unused layout cannot use up the time limit. NVDA+F6 says "You:" before your own messages. The structure report now shows role names and the inside of the last three messages.
 - NVDA+F6 and announcements: the open chat is now found from anywhere in WhatsApp, including the chat list, instead of only from inside the conversation. NVDA+F6 also works from other apps using the WhatsApp Desktop chat used last, and says why when it cannot read a message. Describing focused media now works on WhatsApp Web.
 - Speed: nothing is scanned while detection is off or paused. A focused WhatsApp chat is checked when it changes and at least once a second, and a background chat every 2 seconds. Each check shares one strict time limit.
 - Reliability: unexpected errors in events and checks are caught, logged once in full, then kept out of the log.

@@ -375,6 +375,10 @@ def desktop_activity_event(obj, anchor):
     return None
 
 
+INFO_BUTTON = re.compile(r"^(?:group info|contact info|profile details|community info)[\s:,]+(?P<name>.+)$",
+                         re.IGNORECASE)
+
+
 def title_candidate(name):
     folded = name.casefold()
     return bool(name) and not activity_from_text(name) and folded != "online" \
@@ -394,6 +398,10 @@ def whatsapp_header(header, budget):
             continue
         if not title and node.role in {Role.STATICTEXT, Role.HEADING}:
             title = name
+        elif not named and node.role == Role.BUTTON:
+            match = INFO_BUTTON.match(name)
+            if match and match["name"].strip():
+                named = " ".join(match["name"].split())
         elif not named and node.role in {Role.SECTION, Role.LINK}:
             # Group names can be exposed as a named container, not text.
             named = name
@@ -416,6 +424,23 @@ def skip_chrome(node):
     return attributes(node).get("tag") in {"header", "footer"}
 
 
+def marked_inside(row, max_depth=3):
+    """True when a labelled message item sits just inside a grid row."""
+    queue = [(row.firstChild, 1)]
+    for _ in range(12):
+        if not queue:
+            break
+        node, depth = queue.pop(0)
+        if node is None:
+            continue
+        if marked_desktop_row(node):
+            return True
+        queue.append((node.next, depth))
+        if depth < max_depth:
+            queue.append((node.firstChild, depth + 1))
+    return False
+
+
 def row_kind(node, desktop):
     """Which known message row layout this node is, or None."""
     attrs = attributes(node)
@@ -428,6 +453,10 @@ def row_kind(node, desktop):
     # Newer WhatsApp builds expose the conversation as a grid of rows
     # with no label or class on the row itself.
     if node.role == getattr(Role, "TABLEROW", None):
+        if desktop and marked_inside(node):
+            # The labelled message item sits inside the grid row. Return
+            # None so the walk continues down and reads that item instead.
+            return None
         return ROW_GRID
     if desktop and desktop_row(node, desktop_message_label(node)):
         return ROW_LOOSE
@@ -455,6 +484,10 @@ def grid_scan(row, budget):
         elif node.role in {Role.STATICTEXT, Role.GRAPHIC}:
             texts.append(name)
         if not node.firstChild and node.role in {Role.STATICTEXT, Role.GRAPHIC, Role.LINK, Role.HEADING}:
+            lines.append(name)
+        elif not lines and node.role in {Role.SECTION, Role.LISTITEM, Role.TABLECELL} \
+                and MESSAGE_TIME.search(name):
+            # Some builds put the whole message in one container's label.
             lines.append(name)
     return " ".join(lines)[:6000], direction, controls, texts
 

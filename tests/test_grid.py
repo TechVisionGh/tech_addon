@@ -119,3 +119,57 @@ class ChatListTests(unittest.TestCase):
         report = browser.structure_report(report_layout(open_chat=False))
         self.assertIn("beside:", report)
         self.assertNotIn("Ama", report)
+
+
+def labelled_row(text):
+    """Grid row > section > labelled focusable item > empty section (third report)."""
+    item = Node(attrs={"class": "focusable-list-item"}, name=text, children=[Node()])
+    return Node(Role.TABLEROW, attrs={"xml-roles": "row"}, children=[Node(children=[item])])
+
+
+def group_grid_chat():
+    header = Node(Role.LANDMARK, attrs={"tag": "header", "xml-roles": "banner"}, children=[
+        Node(children=[Node(children=[Node()]),
+                       Node(Role.BUTTON, "Group info Family group\xa0\xa0Ama, Kofi, You 💃"),
+                       Node()]),
+    ])
+    rows = Node(Role.TABLE, children=[
+        labelled_row("Kofi Good morning all 06:40"),
+        labelled_row("You: Morning 06:41"),
+    ])
+    composer = Node(Role.EDITABLETEXT)
+    footer = Node(Role.LANDMARK, attrs={"tag": "footer"}, children=[composer])
+    pane = Node(attrs={"id": "main"}, children=[
+        Node(), header, Node(Role.DIALOG), Node(children=[rows]), footer])
+    Node(Role.DOCUMENT, children=[Node(children=[pane])])
+    return composer, rows
+
+
+class LabelledGridTests(unittest.TestCase):
+    def test_reads_label_inside_grid_row_and_group_title(self):
+        composer, rows = group_grid_chat()
+        sample = browser.snapshot(composer)
+        self.assertEqual([(r.text, r.incoming) for r in sample[1]],
+                         [("Kofi Good morning all 06:40", True), ("", False)])
+        self.assertTrue(sample.title.startswith("Family group"))
+        status, message = browser.latest_message(composer)
+        self.assertEqual((status, message.incoming), ("ok", False))
+
+    def test_new_group_message_is_announced(self):
+        composer, rows = group_grid_chat()
+        tracker = Tracker()
+        sample = browser.snapshot(composer)
+        tracker.update(sample[0], sample[1], 0)
+        new = labelled_row("Ama Who is cooking today? 06:45")
+        last = rows.lastChild
+        new.parent, new.previous, last.next, rows.lastChild = rows, last, new, new
+        sample = browser.snapshot(composer)
+        tracker.update(sample[0], sample[1], 1, text_announcement=formatting.text_announcement)
+        self.assertEqual(list(tracker.pending), ["Ama Who is cooking today?"])
+
+    def test_report_reads_rows(self):
+        composer, _rows = group_grid_chat()
+        report = browser.structure_report(composer)
+        self.assertIn("row layouts found: marked=2", report)
+        self.assertIn("newest message status: ok", report)
+        self.assertNotIn("Kofi", report)

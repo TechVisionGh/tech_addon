@@ -244,6 +244,10 @@ def whatsapp_direction(attrs):
 
 USAGE_HINT = re.compile(r"\bfor more options\b.*$", re.IGNORECASE)
 OUTGOING_LABEL = re.compile(r"^(?:you\s*[:,]|(?:message )?sent by you\b)", re.IGNORECASE)
+SENT_ROW_LABEL = re.compile(
+    r"^you\s+(?P<body>.+\s+\d{1,2}:[0-5]\d(?:\s*[AP]M)?)\s+(?:sent|delivered|read|pending)$",
+    re.IGNORECASE | re.DOTALL,
+)
 MESSAGE_TIME = re.compile(r"\b[0-2]?\d:[0-5]\d\b")
 
 
@@ -612,10 +616,14 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
             direction = whatsapp_direction(attributes(parent))
             if direction is not None:
                 break
+    value = USAGE_HINT.sub("", value).strip(" ,.;")
+    sent_label = SENT_ROW_LABEL.fullmatch(value) if desktop else None
+    if sent_label and direction is not True:
+        direction = False
+        value = "You: " + sent_label["body"]
     incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
     if not (incoming or latest_only or include_outgoing):
         return Message(str(key), "", False)
-    value = USAGE_HINT.sub("", value).strip(" ,.;")
     controls, text = voice_labels(node, text_budget)
     timestamp = MESSAGE_TIME.search(value)
     if timestamp and not text and not value[timestamp.end():].strip():
@@ -1086,7 +1094,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 22", "build: 1.0.1 desktop-monitor"]
+    lines = ["Chat Media Access structure report 23", "build: 1.0.3 desktop-sent-label"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

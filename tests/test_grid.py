@@ -469,6 +469,27 @@ class GridTests(unittest.TestCase):
                        **dict(options, continuity="other group"))
         self.assertFalse(tracker.history)
 
+    def test_marked_desktop_row_uses_outer_delivery_label_for_direction(self):
+        from datetime import datetime
+
+        row = Node(Role.SECTION, "You Are you free 19:12 Sent",
+                   {"class": "focusable-list-item"})
+        pane = Node(children=[row])
+        result = browser.row_message(row, browser.row_kind(row, True), pane, True,
+                                     browser.ScanBudget(), True)
+        self.assertFalse(result.incoming)
+        self.assertEqual(formatting.outgoing_announcement(result), "You sent: Are you free")
+        self.assertTrue(browser.recent_outgoing_text(result, datetime(2026, 12, 6, 19, 12)))
+
+    def test_you_inside_quoted_message_does_not_mark_row_as_outgoing(self):
+        quote = Node(Role.BUTTON, "Quoted message", children=[Node(Role.STATICTEXT, "You")])
+        row = Node(Role.SECTION, "Ama Quoted message: Are you free 19:12",
+                   {"class": "focusable-list-item"}, children=[quote])
+        pane = Node(children=[row])
+        result = browser.row_message(row, browser.row_kind(row, True), pane, True,
+                                     browser.ScanBudget(), True)
+        self.assertTrue(result.incoming)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

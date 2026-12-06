@@ -413,6 +413,7 @@ def title_candidate(name):
 def whatsapp_header(header, budget):
     title = ""
     named = ""
+    info_name = ""
     activity = None
     for node in budget.walk(header):
         name = label(node)
@@ -423,14 +424,16 @@ def whatsapp_header(header, budget):
             continue
         if not title and node.role in {Role.STATICTEXT, Role.HEADING}:
             title = name
-        elif not named and node.role == Role.BUTTON:
+        elif not info_name and node.role == Role.BUTTON:
             match = INFO_BUTTON.match(name)
             if match and match["name"].strip():
-                named = " ".join(match["name"].split())
+                info_name = " ".join(match["name"].split())
         elif not named and node.role in {Role.SECTION, Role.LINK}:
             # Group names can be exposed as a named container, not text.
             named = name
-    if named and (not title or title.count(",") >= 1):
+    if info_name:
+        title = info_name
+    elif named and (not title or title.count(",") >= 1):
         # A comma list of participants is a group subtitle, not its name.
         title = named
     if not title:
@@ -574,7 +577,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only):
     return Message(str(key), body, bool(incoming))
 
 
-def whatsapp(main, budget, context_key, *, latest_only=False):
+def whatsapp(main, budget, context_key, *, latest_only=False, unread=None):
     desktop = context_key[0] == "whatsapp.desktop"
     header = direct_header(main)
     if header is None and desktop:
@@ -591,19 +594,27 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
     # "X is typing" while a message arrives, which used to reset tracking.
     if not pane_id:
         return None
+    unread_count = matching_unread_count(title, unread)
     rows = []
-    text_budget = budget.part(700, 0.18) if latest_only else budget.part(360, 0.045)
-    row_limit = 1 if latest_only else 8
+    text_budget = budget.part(700, 0.18) if latest_only or unread_count else budget.part(360, 0.045)
+    row_limit = 1 if latest_only else max(8, min(unread_count + 4, 30))
     # One pass looks for every known row layout at once, so a layout that
     # is not in use cannot use up the time limit before the right one.
     candidates = []
     best = None
-    row_budget = budget.part(800, 0.24) if latest_only else budget.part(300, 0.06)
+    row_budget = budget.part(800, 0.24) if latest_only or unread_count else budget.part(300, 0.06)
     walker = row_budget.walk(
         main, reverse=True, skip=skip_chrome, stop_at=lambda node: row_kind(node, desktop) is not None)
     for node in walker:
         kind = row_kind(node, desktop)
         if kind is None:
+            continue
+        if unread_count:
+            message = row_message(node, kind, main, desktop, text_budget, latest_only=False)
+            if message is not None:
+                rows.append(message)
+                if len(rows) >= row_limit:
+                    break
             continue
         if latest_only:
             message = row_message(node, kind, main, desktop, text_budget, latest_only=True)
@@ -622,7 +633,9 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
             rows.append(message)
         if len(rows) >= row_limit:
             break
-    return Sample((*context_key, pane_id), list(reversed(rows)), activity, title)
+    sample = Sample((*context_key, pane_id), list(reversed(rows)), activity, title)
+    sample.unread_count = unread_count
+    return sample
 
 
 def is_main_pane(node):
@@ -776,6 +789,29 @@ def chat_list_preview(focus):
     return None
 
 
+UNREAD_PREFIX = re.compile(r"^(?:view status\s+)?(\d+) unread messages?\s+(.+)$", re.IGNORECASE)
+CHAT_LIST_TIMESTAMP = re.compile(r"\b(?:[0-2]?\d:[0-5]\d|yesterday)\b", re.IGNORECASE)
+
+
+def chat_list_unread(focus):
+    preview = chat_list_preview(focus)
+    if preview is None:
+        return None
+    match = UNREAD_PREFIX.fullmatch(preview.text)
+    if match is None:
+        return None
+    title = CHAT_LIST_TIMESTAMP.split(match[2], maxsplit=1)[0].strip()
+    return (title, int(match[1])) if title else None
+
+
+def matching_unread_count(title, unread):
+    if unread is None:
+        return 0
+    expected, count = unread
+    normalize = lambda label: " ".join(label.casefold().split()).strip("* ")
+    return count if title and normalize(title) == normalize(expected) else 0
+
+
 def latest_message(focus, anchor=None, *, remember=None):
     """Return (status, message). status: ok, preview, no_whatsapp, no_chat or unreadable.
 
@@ -841,7 +877,7 @@ def desktop_anchor(focus, *, search=False):
     return None
 
 
-def desktop_sample(anchor, *, background=False, latest_only=False):
+def desktop_sample(anchor, *, background=False, latest_only=False, unread=None):
     try:
         host, context_key, pane, locator = anchor
         if background:
@@ -856,7 +892,7 @@ def desktop_sample(anchor, *, background=False, latest_only=False):
                 # temporarily unavailable.
                 pass
         budget = ScanBudget(0.30, 1500) if latest_only else refresh_budget()
-        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only)
+        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
@@ -923,7 +959,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 4", "build: 1.0.1 unreadable-pane-fallback"]
+    lines = ["Chat Media Access structure report 5", "build: 1.0.1 unread-on-open"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

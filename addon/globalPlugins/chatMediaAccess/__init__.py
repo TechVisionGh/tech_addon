@@ -141,6 +141,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.desktop_anchor = None
         self.last_desktop_anchor = None
         self.desktop_activity = None
+        self.selected_unread = None
         self.focus_kind = "other"
         self.vision_job = None
         self.beep_timer = None
@@ -204,7 +205,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def event_gainFocus(self, obj, nextHandler):
         try:
             self.ready = False
-            if not browser.is_desktop(obj):
+            if browser.is_desktop(obj):
+                if self.detecting():
+                    unread = browser.chat_list_unread(obj)
+                    if unread:
+                        self.selected_unread = (unread, monotonic())
+                    self.schedule_refresh()
+            else:
+                self.selected_unread = None
                 self.tracker.pending.clear()
                 self.tracker.streams.clear()
         except Exception:
@@ -286,6 +294,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self.tracker.reset()
             self.current_tracker = self.desktop_tracker
             anchor = browser.desktop_anchor(focus)
+            inside_conversation = anchor is not None
             stored = False
             if anchor is None:
                 # Focus is outside the conversation, such as on the chat list.
@@ -296,7 +305,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     anchor = browser.desktop_anchor(focus, search=True)
                     # Back off while no chat is open, so the list stays fast.
                     self.search_wait = SEARCH_SECONDS if anchor else min(self.search_wait * 2, 30)
-            sample = browser.desktop_sample(anchor, background=stored) if anchor else None
+            unread = None
+            if self.selected_unread and announce and inside_conversation:
+                selection, selected_at = self.selected_unread
+                if monotonic() - selected_at <= 15:
+                    unread = selection
+                else:
+                    self.selected_unread = None
+            sample = browser.desktop_sample(anchor, background=stored, unread=unread) if anchor else None
             if stored and sample is not None and sample[0] != self.desktop_tracker.context:
                 sample = None
                 self.desktop_anchor = None
@@ -342,11 +358,31 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if active == event_chat and now - event_time <= 1.25:
                 activity = event_activity
         assistant = active[0] == "chatgpt.com"
-        tracker.update(
-            active, rows, now, assistant=assistant, generating=bool(activity) if assistant else False,
-            streaming=settings["streaming"], media_announcement=formatting.media_announcement,
-            text_announcement=formatting.text_announcement,
-        )
+        unread_count = getattr(sample, "unread_count", 0)
+        if unread_count and rows:
+            self.selected_unread = None
+            tracker.reset(active)
+            tracker.known = tuple(row.key for row in rows)
+            messages = [row for row in rows if row.incoming][-min(unread_count, 29):]
+            spoken = [
+                formatting.media_announcement(row) if row.voice_note or row.media_kind
+                else formatting.text_announcement(row.text)
+                for row in messages
+            ]
+            spoken = [text for text in spoken if text]
+            available = len(spoken)
+            if available < unread_count:
+                spoken.insert(0, _("Reading {available} of {total} unread messages available to NVDA.").format(
+                    available=available, total=unread_count,
+                ))
+            for text in spoken:
+                tracker.record(text)
+        else:
+            tracker.update(
+                active, rows, now, assistant=assistant, generating=bool(activity) if assistant else False,
+                streaming=settings["streaming"], media_announcement=formatting.media_announcement,
+                text_announcement=formatting.text_announcement,
+            )
         for text in tracker.take_recorded():
             self.history.append(formatting.history_entry(title, text))
         if not self.detecting():
@@ -366,7 +402,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                          and now - self.last_caret < settings["pauseMs"] / 1000)
         if tracker.pending and not pause_pending:
             parts.append(tracker.speech(
-                summarize=settings["summarize"] and not assistant,
+                summarize=settings["summarize"] and not assistant and not unread_count,
                 summary=formatting.new_messages,
             ))
         if parts:
@@ -501,12 +537,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self.beep_timer.Stop()
             self.beep_timer = None
 
-    def describe_media(self, *, latest=False):
+    def describe_media(self, *, latest=False, fallback_latest=False):
         focus = api.getFocusObject()
         if self.vision_job is not None:
             ui.message(_("A media description is already running."))
             return
         target = media.selection(focus, latest=latest)
+        if target is None and fallback_latest:
+            target = media.selection(focus, latest=True)
         if target is None:
             ui.message(_("No identifiable media. Focus the sticker or open the photo preview and try again."))
             return
@@ -566,10 +604,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ui.message(_("Media description ready. Choose Show the last media description "
                          "from the Chat Media Access menu."))
 
-    @script(description=_("Describe the focused WhatsApp image, sticker, or GIF"),
-            category=CATEGORY)
+    @script(description=_("Describe the focused or latest visible WhatsApp image"),
+            category=CATEGORY, gesture="kb:NVDA+f11")
     def script_describeMedia(self, gesture):
-        self.describe_media()
+        self.describe_media(fallback_latest=True)
 
     @script(description=_("Describe the latest visible WhatsApp media in the open chat"),
             category=CATEGORY)

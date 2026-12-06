@@ -106,6 +106,22 @@ class GridTests(unittest.TestCase):
         status, message = browser.latest_message(item)
         self.assertEqual((status, message.text), ("preview", "Ama Mensah 03:25 Latest preview"))
 
+    def test_reads_more_than_eight_rows_for_a_matching_unread_chat(self):
+        composer, rows, item = grid_chat()
+        for number in range(12):
+            append(rows, bubble(f"Unread message {number}", "03:27"))
+        row = Node(Role.TABLEROW, "View status 12 unread messages Ama Mensah 03:27 Preview",
+                   children=[item])
+        Node(Role.TABLE, "Chat list", children=[row])
+        unread = browser.chat_list_unread(item)
+        self.assertEqual(unread, ("Ama Mensah", 12))
+        anchor = browser.desktop_anchor(composer)
+        sample = browser.desktop_sample(anchor, unread=unread)
+        self.assertEqual(sample.unread_count, 12)
+        incoming = [row.text for row in sample[1] if row.incoming][-12:]
+        self.assertEqual(incoming, [f"Unread message {n} 03:27" for n in range(12)])
+        self.assertEqual(browser.desktop_sample(anchor, unread=("Other group", 12)).unread_count, 0)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

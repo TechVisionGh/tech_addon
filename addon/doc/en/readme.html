@@ -56,6 +56,9 @@
 <li>If you move to something else before the description is ready, NVDA says it is ready. Choose Show the last media description from the command menu to read it.</li>
 </ol>
 <p>For unlabeled artwork, install Ollama for Windows, run <code>ollama pull gemma3:4b</code> in a terminal, and keep Ollama running. Enable the local vision option in NVDA Settings under Tech Vision GH Chat Media Access. You can enter another installed Ollama vision model in the Ollama vision model field, for example a larger model on a powerful computer. If Ollama is not running, or the model is not installed, NVDA tells you straight away. Captures are made on request from the visible graphic and sent only to the local Ollama service. View once media are excluded when identified by their accessible labels.</p>
+<h2>Describe a copied image or a file</h2>
+<p>When WhatsApp does not expose the picture to NVDA, press NVDA+F8. Choose Describe a copied image after copying a picture to the Windows clipboard, or choose Choose an image file to describe and select a PNG or JPEG file. Files may be up to 12 megabytes.</p>
+<p>These commands send only the picture you explicitly choose to your configured local Ollama service. They require local vision to be enabled in Tech Vision GH Chat Media Access settings.</p>
 <h2>Voice messages</h2>
 <p>An incoming voice note is announced with the sender and duration when WhatsApp exposes them. To read an already visible WhatsApp transcript, focus the voice message and choose Read the focused voice note transcript from the command menu. This reads transcript text supplied by WhatsApp. The add-on does not generate transcripts, play the voice note, or send audio to a service.</p>
 <h2>Performance</h2>

@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -317,6 +318,33 @@ class GridTests(unittest.TestCase):
         self.assertEqual(media.foreground_capture_root(user32, 11), (21, 20))
         with self.assertRaises(media.CaptureError):
             media.foreground_capture_root(user32, 31)
+
+    def test_image_file_and_copied_pixels_bypass_window_capture(self):
+        import base64
+        import json
+        from tempfile import TemporaryDirectory
+        from test_browser import vision
+
+        expected = vision.png_from_bgra(bytes((10, 20, 30, 0)), 1, 1)
+        self.assertEqual(vision.png_from_rgb(bytes((30, 20, 10)), 1, 1), expected)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "picture.png"
+            path.write_bytes(expected)
+            self.assertEqual(vision.read_image_file(path), expected)
+            path.write_bytes(b"not an image")
+            with self.assertRaises(vision.UnsupportedImage):
+                vision.read_image_file(path)
+
+        def local_request(method, path, **kwargs):
+            if method == "GET":
+                return 200, b'{"models":[{"name":"gemma3:4b"}]}'
+            request = json.loads(kwargs["body"])
+            image = request["messages"][0]["images"][0]
+            self.assertEqual(base64.b64decode(image), expected)
+            return 200, b'{"message":{"content":"A test image."}}'
+
+        with unittest.mock.patch.object(vision, "_request", side_effect=local_request):
+            self.assertEqual(vision.describe_image(expected), "A test image.")
 
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()

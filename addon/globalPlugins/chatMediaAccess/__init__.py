@@ -486,6 +486,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
               for key, label in options],
             (_("Open Chat Media Access settings"), self.open_settings),
             (_("Describe the focused media"), self.script_describeMedia),
+            (_("Describe a copied image"), self.script_describeClipboardImage),
+            (_("Choose an image file to describe"), self.script_describeImageFile),
             (_("Describe the latest visible media"), self.script_describeLatestMedia),
             (_("Show the last media description"), self.script_lastDescription),
             (_("Read the focused voice note transcript"), self.script_transcript),
@@ -625,22 +627,91 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ui.message(_("The image is not fully visible. Open its preview and try again."))
             return
 
+        self.start_description(
+            lambda model: vision.describe(pixels, width, height, model), focus, target.kind,
+        )
+
+    def start_description(self, describe, focus, kind="image"):
         job = object()
-        model = vision.valid_model(settings["visionModel"])
+        model = vision.valid_model(config.conf[SECTION]["visionModel"])
         self.vision_job = job
         ui.message(_("Describing media locally."))
         self.start_beeps()
 
         def worker():
             try:
-                result = ("ok", vision.describe(pixels, width, height, model))
+                result = ("ok", describe(model))
             except vision.VisionUnavailable as error:
                 result = (error.reason, None)
+            except vision.UnsupportedImage:
+                result = ("unsupported_image", None)
             except (AttributeError, HTTPException, OSError, RuntimeError, ValueError):
                 result = ("error", None)
-            wx.CallAfter(self.finish_description, job, focus, target.kind, model, result)
+            wx.CallAfter(self.finish_description, job, focus, kind, model, result)
 
         Thread(target=worker, name="ChatMediaAccessVision", daemon=True).start()
+
+    def direct_vision_ready(self):
+        if self.vision_job is not None:
+            ui.message(_("A media description is already running."))
+            return False
+        if not config.conf[SECTION]["localVision"]:
+            ui.message(_("Enable local vision in Tech Vision GH Chat Media Access settings first."))
+            return False
+        return True
+
+    @script(description=_("Describe a copied image from the clipboard"), category=CATEGORY)
+    def script_describeClipboardImage(self, gesture):
+        if not self.direct_vision_ready():
+            return
+        focus = api.getFocusObject()
+        clipboard = wx.TheClipboard
+        if not clipboard.Open():
+            ui.message(_("The clipboard is busy. Try again."))
+            return
+        bitmap = wx.BitmapDataObject()
+        try:
+            copied = clipboard.GetData(bitmap)
+        finally:
+            clipboard.Close()
+        if not copied or not bitmap.GetBitmap().IsOk():
+            ui.message(_("No image on the clipboard. Copy a picture or choose an image file."))
+            return
+        image = bitmap.GetBitmap().ConvertToImage()
+        width, height = image.GetWidth(), image.GetHeight()
+        if min(width, height) < 1:
+            ui.message(_("The copied image could not be read."))
+            return
+        scale = min(1.0, 768 / max(width, height))
+        if scale < 1.0:
+            width, height = max(1, int(width * scale)), max(1, int(height * scale))
+            image = image.Scale(width, height)
+        pixels = bytes(image.GetData())
+        self.start_description(
+            lambda model: vision.describe_image(vision.png_from_rgb(pixels, width, height), model),
+            focus,
+        )
+
+    @script(description=_("Choose an image file to describe"), category=CATEGORY)
+    def script_describeImageFile(self, gesture):
+        if not self.direct_vision_ready():
+            return
+        focus = api.getFocusObject()
+        gui.mainFrame.prePopup()
+        try:
+            dialog = wx.FileDialog(
+                gui.mainFrame, _("Choose an image file"),
+                wildcard=_("PNG or JPEG images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg"),
+                style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
+            )
+            try:
+                path = dialog.GetPath() if dialog.ShowModal() == wx.ID_OK else None
+            finally:
+                dialog.Destroy()
+        finally:
+            gui.mainFrame.postPopup()
+        if path:
+            self.start_description(lambda model: vision.describe_image(vision.read_image_file(path), model), focus)
 
     def finish_description(self, job, focus, kind, model, result):
         if self.closed or self.vision_job is not job:
@@ -653,6 +724,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             return
         if status == "model_missing":
             ui.message(_("The vision model {model} is not installed in Ollama.").format(model=model))
+            return
+        if status == "unsupported_image":
+            ui.message(_("Choose a PNG or JPEG image no larger than 12 megabytes."))
             return
         if status != "ok":
             ui.message(_("The local description failed. Try again, or check Ollama."))

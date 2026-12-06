@@ -151,6 +151,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.last_refresh_at = 0.0
         self.last_background_at = 0.0
         self.last_search_at = 0.0
+        self.search_wait = SEARCH_SECONDS
         self.background_due = False
         self.last_caret = 0.0
         self.paused = False
@@ -290,9 +291,11 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 # Focus is outside the conversation, such as on the chat list.
                 if self.desktop_anchor is not None:
                     anchor, stored = self.desktop_anchor, True
-                elif monotonic() - self.last_search_at >= SEARCH_SECONDS:
+                elif monotonic() - self.last_search_at >= self.search_wait:
                     self.last_search_at = monotonic()
                     anchor = browser.desktop_anchor(focus, search=True)
+                    # Back off while no chat is open, so the list stays fast.
+                    self.search_wait = SEARCH_SECONDS if anchor else min(self.search_wait * 2, 30)
             sample = browser.desktop_sample(anchor, background=stored) if anchor else None
             if stored and sample is not None and sample[0] != self.desktop_tracker.context:
                 sample = None

@@ -593,25 +593,61 @@ def whatsapp_root(focus):
     return None, None
 
 
+def search_pane(start, budget, *, max_depth=6):
+    """Shallow breadth first search of one panel for the conversation pane."""
+    queue = [(start, 0)]
+    fallback = None
+    while queue and budget.available():
+        node, depth = queue.pop(0)
+        budget.take()
+        attrs = attributes(node)
+        if attrs.get("id") == "side":
+            continue  # The chat list never holds the conversation.
+        if direct_header(node) is not None:
+            if is_main_pane(node):
+                return node
+            # Only the open conversation has a message box footer under its header.
+            if fallback is None and has_footer_child(node):
+                fallback = node
+        if depth < max_depth:
+            child = node.firstChild
+            for _ in range(30):
+                if child is None:
+                    break
+                queue.append((child, depth + 1))
+                child = child.next
+    return fallback
+
+
 def find_conversation(focus, budget=None):
     """Locate the open chat from anywhere in WhatsApp, such as the chat list.
 
-    Returns the same (host, context key, pane) shape as context().
+    The conversation sits beside the chat list, so the panels next to each
+    ancestor of focus are searched first, nearest first. Returns the same
+    (host, context key, pane) shape as context().
     """
     host, root = whatsapp_root(focus)
     if root is None or not identity(root):
         return None
-    budget = budget or ScanBudget(0.3, 1500)
-    fallback = None
-    for node in budget.walk(root, skip=lambda n: attributes(n).get("id") == "side"):
-        if is_main_pane(node) and direct_header(node) is not None:
-            pane = node
+    budget = budget or ScanBudget(0.25, 900)
+    pane = None
+    for node in ancestors(focus):
+        if node is root or node.role == Role.DOCUMENT or not budget.available():
             break
-        # Only the open conversation has a message box footer under its header.
-        if fallback is None and direct_header(node) is not None and has_footer_child(node):
-            fallback = node
-    else:
-        pane = fallback
+        parent = node.parent
+        if parent is None:
+            break
+        sibling = parent.firstChild
+        for _ in range(30):
+            if sibling is None or pane is not None:
+                break
+            if sibling is not node:
+                pane = search_pane(sibling, budget)
+            sibling = sibling.next
+        if pane is not None:
+            break
+    if pane is None:
+        pane = search_pane(root, budget, max_depth=14)
     if pane is None:
         return None
     if host == "whatsapp.desktop":
@@ -708,6 +744,8 @@ REPORT_WORDS = {
     "yesterday", "header", "footer", "main", "read", "delivered", "pending", "react",
     "reply", "forward", "edited", "deleted", "this", "was", "msg", "dblcheck", "check",
     "time", "contact", "details", "profile", "menu", "search", "call", "starred", "pinned",
+    "side", "pane", "app", "wrapper", "web", "two", "three", "panel", "conversation", "os", "win",
+    "chat", "chats", "list", "archived", "status", "channels", "communities", "muted",
 }
 REPORT_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
@@ -752,6 +790,18 @@ def structure_report(focus, *, budget=None):
             lines.append("context: not recognized")
             for depth, node in enumerate(ancestors(focus)):
                 lines.append(f"ancestor {depth}: " + report_line(node, 0))
+                if node.role == Role.DOCUMENT:
+                    break
+                parent = node.parent
+                sibling = parent.firstChild if parent is not None else None
+                for _ in range(8):
+                    if sibling is None:
+                        break
+                    if sibling is not node:
+                        lines.append("  beside: " + report_line(sibling, 0)
+                                     + f" header={direct_header(sibling) is not None}"
+                                     + f" footer={has_footer_child(sibling)}")
+                    sibling = sibling.next
             return "\n".join(lines)
         host, _context_key, pane = active
         desktop = host == "whatsapp.desktop"

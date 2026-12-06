@@ -82,3 +82,40 @@ class GridTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def report_layout(open_chat=True):
+    """The chat list layout from a user's second report."""
+    cell = Node(Role.LISTITEM)
+    row = Node(Role.TABLEROW, "Ama Mensah 03:25 Hello", children=[Node(Role.TABLECELL, children=[cell])])
+    table = Node(Role.TABLE, "Chat list", children=[Node(Role.TABLEROW, "Kofi 03:20"), row])
+    side = Node(attrs={"id": "side"}, children=[Node(attrs={"tag": "header"}),
+                Node(attrs={"id": "pane-side"}, children=[Node(children=[Node(children=[table])])])])
+    rail = Node(children=[Node(Role.BUTTON, f"Item {i}") for i in range(200)])
+    left = Node(children=[side])
+    parts = [rail, left]
+    if open_chat:
+        pane = Node(attrs={"id": "main"}, children=[
+            Node(attrs={"tag": "header"}, children=[Node(Role.STATICTEXT, "Ama Mensah")]),
+            Node(children=[Node(children=[bubble("Hello there", "03:25")])]),
+            Node(attrs={"tag": "footer"}, children=[Node(Role.EDITABLETEXT)])])
+        parts.append(Node(children=[pane]))
+    two = Node(attrs={"class": "two"}, children=parts)
+    Node(Role.DOCUMENT, children=[Node(attrs={"id": "app"}, children=[
+        Node(attrs={"class": "app-wrapper-web os-win"}, children=[two])])])
+    return cell
+
+
+class ChatListTests(unittest.TestCase):
+    def test_finds_open_chat_beside_a_grid_chat_list_quickly(self):
+        cell = report_layout()
+        # A top down search would spend this whole limit on the side menu.
+        active = browser.find_conversation(cell, browser.ScanBudget(10, 40))
+        self.assertIsNotNone(active)
+        self.assertEqual(browser.latest_message(cell)[1].text, "Hello there 03:25")
+
+    def test_no_open_chat_beside_list(self):
+        self.assertEqual(browser.latest_message(report_layout(open_chat=False))[0], "no_chat")
+        report = browser.structure_report(report_layout(open_chat=False))
+        self.assertIn("beside:", report)
+        self.assertNotIn("Ama", report)

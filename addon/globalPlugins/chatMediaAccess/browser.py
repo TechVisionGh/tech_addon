@@ -408,9 +408,15 @@ def node_activity(node):
     sources = [name, getattr(node, "value", "") or "",
                getattr(node, "description", "") or ""]
     if attrs.get("live") or attrs.get("container-live") or attrs.get("xml-roles") == "status" or node.role == Role.STATICTEXT:
-        text = getattr(node, "IAccessibleTextObject", None)
-        if text is not None and 0 < text.nCharacters <= 160:
-            sources.append(text.text(0, text.nCharacters) or "")
+        try:
+            text = getattr(node, "IAccessibleTextObject", None)
+            if text is not None:
+                length = text.nCharacters
+                if 0 < length <= 160:
+                    sources.append(text.text(0, length) or "")
+        except (AttributeError, COMError, OSError, RuntimeError, ValueError):
+            # A disappearing status object must not discard the entire sample.
+            pass
     activity = None
     for value in sources:
         status = activity_from_text(value)
@@ -641,7 +647,7 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
                 break
     if header is None:
         return None
-    title, activity = whatsapp_header(header, budget.part(80, 0.03))
+    title, activity = whatsapp_header(header, budget.part(100, 0.06 if desktop else 0.03))
     pane_id = identity(main)
     # A missing title must not drop the check. Group headers can expose only
     # "X is typing" while a message arrives, which used to reset tracking.
@@ -654,7 +660,7 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
     # Read mixed row layouts in newest-first order using the same
     # bounded budget. Picking only one layout can hide stickers or GIFs.
     order = []
-    row_budget = budget.part(800, 0.24) if latest_only or unread_count else budget.part(300, 0.06)
+    row_budget = budget.part(800, 0.24) if latest_only or unread_count else budget.part(500, 0.15) if desktop else budget.part(300, 0.06)
     kind = None
     walker = row_budget.walk(
         main, reverse=True, skip=skip_chrome, stop_at=lambda node: kind is not None)
@@ -979,18 +985,18 @@ def background_web_typing(saved):
 def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=(), include_outgoing=False, incoming_only=False):
     try:
         host, context_key, pane, locator = anchor
-        if background:
-            from NVDAObjects.IAccessible import getNVDAObjectFromEvent
-
+        if background or not latest_only:
             try:
+                from NVDAObjects.IAccessible import getNVDAObjectFromEvent
+
                 fresh = getNVDAObjectFromEvent(*locator) if all(item is not None for item in locator) else None
-                if fresh is not None and identity(fresh) == identity(pane):
+                if same_node(fresh, pane):
                     pane = fresh
-            except (COMError, OSError, RuntimeError, ValueError):
+            except (ImportError, COMError, OSError, RuntimeError, ValueError):
                 # Retain the existing IA2 pane when a fresh lookup is
                 # temporarily unavailable.
                 pass
-        budget = ScanBudget(0.30, 1500) if latest_only else refresh_budget()
+        budget = ScanBudget(0.30, 1500) if latest_only else ScanBudget(0.21, 800)
         return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing, incoming_only=incoming_only)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
@@ -1080,7 +1086,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 21", "build: 1.0.1 live-message-tail"]
+    lines = ["Chat Media Access structure report 22", "build: 1.0.1 desktop-monitor"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

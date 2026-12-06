@@ -169,6 +169,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.paused = False
         self.ready = False
         self.failure_logged = False
+        self.monitor_checks = 0
+        self.desktop_samples = 0
+        self.desktop_rows = 0
+        self.desktop_status_samples = 0
+        self.desktop_speech = 0
+        self.monitor_error = ""
         NVDASettingsDialog.categoryClasses.append(ChatSettings)
         self.timer = wx.CallLater(500, self.poll)
 
@@ -196,6 +202,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def log_failure(self, where):
         # Controls vanish between accessibility calls all the time. Log the
         # first unexpected failure fully, then keep the log quiet.
+        from sys import exc_info
+
+        error = exc_info()[0]
+        self.monitor_error = f"{where}: {error.__name__}" if error else where
         if not self.failure_logged:
             self.failure_logged = True
             log.exception(f"Chat Media Access: unexpected error in {where}")
@@ -293,6 +303,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         try:
             # Nothing is scanned while detection is off or paused.
             if not self.menu_open and self.detecting():
+                self.monitor_checks += 1
                 self.refresh()
                 interval = self.next_interval()
         except Exception:
@@ -410,12 +421,17 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
     def process(self, tracker, sample, settings, *, announce, background=False):
         active, rows, activity = sample
+        if active[0] == "whatsapp.desktop":
+            self.desktop_samples += 1
+            self.desktop_rows = len(rows)
         title = getattr(sample, "title", "")
         now = monotonic()
         if active[0] == "whatsapp.desktop" and activity is None and self.desktop_activity:
             event_chat, event_activity, event_time = self.desktop_activity
             if active == event_chat and now - event_time <= 1.25:
                 activity = event_activity
+        if active[0] == "whatsapp.desktop" and activity:
+            self.desktop_status_samples += 1
         assistant = active[0] == "chatgpt.com"
         unread_count = getattr(sample, "unread_count", 0)
         if unread_count:
@@ -482,7 +498,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 summary=formatting.new_messages,
             ))
         if parts:
-            ui.message(prefix + "\n".join(parts), speechPriority=priority)
+            message = prefix + "\n".join(parts)
+            if priority is None:
+                ui.message(message)
+            else:
+                ui.message(message, speechPriority=priority)
+            if active[0] == "whatsapp.desktop":
+                self.desktop_speech += 1
 
     # Menu
 
@@ -594,6 +616,16 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def script_structureReport(self, gesture):
         focus = api.getFocusObject()
         report = browser.structure_report(focus)
+        settings = config.conf[SECTION]
+        report += (
+            f"\n\nAutomatic monitoring: {self.detection_status()}"
+            f"\nTyping enabled: {settings['announceTyping']}"
+            f"\nBackground WhatsApp enabled: {settings['backgroundWhatsApp']}"
+            f"\nChecks: {self.monitor_checks}; Desktop samples: {self.desktop_samples}"
+            f"\nRows in last sample: {self.desktop_rows}; activity samples: {self.desktop_status_samples}"
+            f"\nDesktop speech calls completed: {self.desktop_speech}"
+            f"\nLast monitoring error type: {self.monitor_error or 'none'}"
+        )
         target = media.selection(focus)
         if target:
             report += "\nfocused media: " + target.kind

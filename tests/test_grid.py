@@ -303,6 +303,21 @@ class GridTests(unittest.TestCase):
         pane.name = "Today 03:25 message View once Reply React Forward Menu"
         self.assertIsNone(media.selection(pane))
 
+    def test_capture_accepts_an_owned_whatsapp_preview_but_rejects_unrelated_windows(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        roots = {11: 10, 21: 20, 31: 30}
+        owners = {10: 10, 20: 10, 30: 30}
+        user32 = SimpleNamespace(
+            GetForegroundWindow=lambda: 21,
+            GetAncestor=lambda handle, flag: (roots if flag == 2 else owners).get(handle),
+        )
+        self.assertEqual(media.foreground_capture_root(user32, 21), (21, 20))
+        self.assertEqual(media.foreground_capture_root(user32, 11), (21, 20))
+        with self.assertRaises(media.CaptureError):
+            media.foreground_capture_root(user32, 31)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

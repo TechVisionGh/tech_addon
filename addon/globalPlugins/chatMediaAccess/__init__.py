@@ -618,7 +618,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ui.message(_("WhatsApp has no description for this item. Local vision is disabled."))
             return
         try:
-            pixels, width, height = media.capture(target, api.getForegroundObject())
+            pixels, width, height = media.capture(target)
         except (AttributeError, COMError, OSError, RuntimeError, ValueError) as error:
             reason = str(error) if isinstance(error, media.CaptureError) else type(error).__name__
             self.last_media_attempt = browser.media_attempt_report(focus, f"capture unavailable ({reason})")

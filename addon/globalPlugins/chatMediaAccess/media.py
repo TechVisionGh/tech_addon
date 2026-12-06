@@ -217,26 +217,44 @@ class CaptureError(ValueError):
     """A capture check failed without exposing chat data."""
 
 
-def capture(target, foreground):
+def foreground_capture_root(user32, media_window):
+    """Resolve the capture surface from live Win32 window ownership."""
+    foreground = user32.GetForegroundWindow()
+    root = user32.GetAncestor(foreground, 2) if foreground else None
+    media_root = user32.GetAncestor(media_window, 2) if media_window else None
+    if not root or not media_root:
+        raise CaptureError("media or foreground window is unavailable")
+    if root != media_root:
+        owner = user32.GetAncestor(root, 3)
+        if not owner or owner != user32.GetAncestor(media_root, 3):
+            raise CaptureError("media belongs to a different foreground window")
+    return foreground, root
+
+
+def capture(target):
     from screenBitmap import ScreenBitmap
 
     obj = target.obj
     bounds = obj.location
-    window = foreground.location
-    if (not bounds or not window or State.INVISIBLE in obj.states or State.OFFSCREEN in obj.states
-            or bounds.left < window.left or bounds.top < window.top
-            or bounds.right > window.right or bounds.bottom > window.bottom
+    if (not bounds or State.INVISIBLE in obj.states or State.OFFSCREEN in obj.states
             or not 40 <= bounds.width <= 3840 or not 40 <= bounds.height <= 2160):
-        raise CaptureError("media bounds missing, hidden, or outside foreground")
+        raise CaptureError("media bounds missing or hidden")
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
     user32.GetAncestor.restype = wintypes.HWND
+    user32.GetForegroundWindow.argtypes = ()
     user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    user32.GetWindowRect.restype = wintypes.BOOL
     user32.WindowFromPoint.argtypes = (wintypes.POINT,)
     user32.WindowFromPoint.restype = wintypes.HWND
-    root = user32.GetAncestor(foreground.windowHandle, 2)
-    if not root or root != user32.GetForegroundWindow() or root != user32.GetAncestor(obj.windowHandle, 2):
-        raise CaptureError("media and foreground window roots differ")
+    foreground, root = foreground_capture_root(user32, obj.windowHandle)
+    window = wintypes.RECT()
+    if not user32.GetWindowRect(root, ctypes.byref(window)):
+        raise CaptureError("foreground bounds unavailable")
+    if (bounds.left < window.left or bounds.top < window.top
+            or bounds.right > window.right or bounds.bottom > window.bottom):
+        raise CaptureError("media bounds extend outside the foreground window")
     points = ((bounds.left + 2, bounds.top + 2), (bounds.right - 3, bounds.top + 2),
               (bounds.left + 2, bounds.bottom - 3), (bounds.right - 3, bounds.bottom - 3),
               ((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2))
@@ -248,6 +266,6 @@ def capture(target, foreground):
     width, height = max(1, int(bounds.width * scale)), max(1, int(bounds.height * scale))
     bitmap = ScreenBitmap(width, height)
     pixels = bitmap.captureImage(bounds.left, bounds.top, bounds.width, bounds.height)
-    if root != user32.GetForegroundWindow():
+    if foreground != user32.GetForegroundWindow():
         raise CaptureError("foreground window changed during capture")
     return bytes(pixels), width, height

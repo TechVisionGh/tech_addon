@@ -991,9 +991,30 @@ def report_tree(root, budget, lines, *, max_depth=12):
             lines.append(report_line(node, depth))
 
 
+def media_attempt_report(focus, result):
+    """Capture a small masked trace before a dialog can move focus."""
+    lines = [f"result: {result}", f"app: {app_name(focus)}  focus: {role_name(focus)}"]
+    try:
+        scope = focus
+        for depth, node in enumerate(ancestors(focus)):
+            if depth >= 12:
+                break
+            lines.append(f"ancestor {depth}: " + report_line(node, 0))
+            if node.role == Role.DOCUMENT:
+                break
+            if (node.role == getattr(Role, "DIALOG", None)
+                    or attributes(node).get("xml-roles") == "dialog"):
+                scope = node
+        lines.append("media command subtree:")
+        report_tree(scope, ScanBudget(0.12, 50), lines, max_depth=7)
+    except (AttributeError, COMError, OSError, RuntimeError, ValueError) as error:
+        lines.append(f"error: {type(error).__name__}")
+    return "\n".join(lines)
+
+
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 11", "build: 1.0.1 media-viewer"]
+    lines = ["Chat Media Access structure report 12", "build: 1.0.1 media-attempt-trace"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

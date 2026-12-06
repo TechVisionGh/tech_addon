@@ -254,6 +254,17 @@ class GridTests(unittest.TestCase):
         self.assertTrue(target.preview)
         self.assertIsNone(target.obj)
 
+    def test_failed_media_trace_preserves_viewer_context_and_masks_names(self):
+        button = Node(Role.BUTTON, "Close")
+        viewer = Node(attrs={"xml-roles": "dialog"}, name="Private Name image preview",
+                      children=[button, Node(Role.GRAPHIC, "Private Caption")])
+        Node(Role.DOCUMENT, children=[viewer])
+        trace = browser.media_attempt_report(button, "no media target")
+        self.assertIn("media command subtree:", trace)
+        self.assertIn("GRAPHIC", trace)
+        self.assertNotIn("Private", trace)
+        self.assertNotIn("Caption", trace)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

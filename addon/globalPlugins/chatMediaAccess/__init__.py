@@ -149,6 +149,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.vision_job = None
         self.beep_timer = None
         self.last_description = None
+        self.last_media_attempt = None
         self.closed = False
         self.menu_open = False
         self.refresh_queued = False
@@ -560,6 +561,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 report += " (preview required)"
         else:
             report += "\nfocused media: none identified"
+        if self.last_media_attempt:
+            report += "\n\nlast failed media command, captured before the menu opened:\n"
+            report += self.last_media_attempt
         if api.copyToClip(report):
             ui.message(_("Chat structure report copied. Message text is replaced with placeholders."))
         else:
@@ -588,13 +592,17 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if self.vision_job is not None:
             ui.message(_("A media description is already running."))
             return
+        self.last_media_attempt = None
         target = media.selection(focus, latest=latest)
         if target is None and fallback_latest:
             target = media.selection(focus, latest=True)
         if target is None:
+            self.last_media_attempt = browser.media_attempt_report(focus, "no media target")
             ui.message(_("No identifiable media. Focus the sticker or open the photo preview and try again."))
             return
         if target.obj is None:
+            reason = "viewer image unavailable" if target.preview else "thumbnail bounds unavailable"
+            self.last_media_attempt = browser.media_attempt_report(focus, reason)
             if target.preview:
                 ui.message(_("The media viewer is open, but WhatsApp is not exposing a readable image."))
                 return
@@ -612,6 +620,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         try:
             pixels, width, height = media.capture(target, api.getForegroundObject())
         except (AttributeError, COMError, OSError, RuntimeError, ValueError):
+            self.last_media_attempt = browser.media_attempt_report(focus, "capture unavailable")
             ui.message(_("The image is not fully visible. Open its preview and try again."))
             return
 

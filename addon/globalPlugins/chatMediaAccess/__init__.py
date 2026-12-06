@@ -580,6 +580,10 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if target is None:
             ui.message(_("No identifiable media. Focus the sticker or open the photo preview and try again."))
             return
+        if target.obj is None:
+            recognized = formatting.media_announcement(browser.Message("", media_kind=target.kind))
+            ui.message(recognized + " " + _("Open the media preview and press NVDA+F11 again."))
+            return
         if target.description:
             self.last_description = target.description
             ui.browseableMessage(target.description, _("WhatsApp media description"))

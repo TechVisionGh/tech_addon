@@ -196,6 +196,30 @@ class GridTests(unittest.TestCase):
         row.name = "View once sticker"
         self.assertIsNone(media.selection(button))
 
+    def test_image_row_without_graphic_and_sender_only_row_from_report(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        composer, rows, _ = grid_chat()
+        tile = Node(attrs={"tag": "div"})
+        tile.location = SimpleNamespace(left=60, top=40, right=260, bottom=180, width=200, height=140)
+        image = Node(Role.SECTION, "Ama Image Image 03:25",
+                     {"class": "focusable-list-item"}, children=[Node(children=[tile])])
+        image.location = SimpleNamespace(left=0, top=20, right=800, bottom=200, width=800, height=180)
+        append(rows, image)
+        sender_only = Node(Role.SECTION, "Ama 03:25", {"class": "focusable-list-item"}, children=[
+            Node(children=[Node(Role.BUTTON, "Open chat details for Ama")]),
+        ])
+        append(rows, sender_only)
+        status, message = browser.latest_message(composer)
+        self.assertEqual((status, message.media_kind, message.sender), ("ok", "image", "Ama"))
+        target = media.selection(image)
+        self.assertTrue(browser.same_node(target.obj, tile))
+        tile.location = None
+        target = media.selection(image)
+        self.assertEqual(target.kind, "image")
+        self.assertIsNone(target.obj)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

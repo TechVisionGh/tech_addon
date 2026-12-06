@@ -346,7 +346,10 @@ EMOJI_ONLY = re.compile(r"^[\s\u200d\ufe0f\U0001F300-\U0001FAFF\u2600-\u27BF]+$"
 def exposed_media(value, controls, text):
     match = MEDIA_LABEL.fullmatch(value) or NAMED_MEDIA.fullmatch(value)
     if match:
-        return MEDIA_KIND[match["kind"].lower()], clean_sender(match["sender"] or "")
+        kind = match["kind"].lower()
+        sender = clean_sender(match["sender"] or "")
+        sender = re.sub(rf"\s+{re.escape(kind)}$", "", sender, flags=re.IGNORECASE)
+        return MEDIA_KIND[kind], sender
     for item in (*controls, *text):
         name = " ".join(item.split()).strip(" .")
         named = NAMED_MEDIA.fullmatch(name)
@@ -584,6 +587,13 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
         return Message(str(key), "", False)
     value = USAGE_HINT.sub("", value).strip(" ,.;")
     controls, text = voice_labels(node, text_budget)
+    timestamp = MESSAGE_TIME.search(value)
+    if timestamp and not text and not value[timestamp.end():].strip():
+        sender_label = clean_sender(value[:timestamp.start()]).casefold()
+        for control in controls:
+            details = re.search(r"\bchat details for\s+(.+)$", control, re.IGNORECASE)
+            if details and clean_sender(details[1]).casefold() == sender_label:
+                return None
     note = voice.details(value, controls, text)
     if note is not None:
         sender, seconds = note
@@ -983,7 +993,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 8", "build: 1.0.1 document-focus"]
+    lines = ["Chat Media Access structure report 9", "build: 1.0.1 labeled-media-tile"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

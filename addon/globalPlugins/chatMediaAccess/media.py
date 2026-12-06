@@ -18,7 +18,7 @@ RESTRICTED = re.compile(r"\b(?:view once|one[- ]time view|open once)\b", re.IGNO
 
 @dataclass(frozen=True)
 class Target:
-    obj: object
+    obj: object | None
     kind: str
     description: str = ""
 
@@ -26,9 +26,13 @@ class Target:
 def target_in(container, budget, *, picker=False):
     # Keep captures away from the text around the media. Require a
     # unique graphic after excluding obvious profile pictures and icons.
-    if RESTRICTED.search(browser.label(container)):
+    row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
+    if RESTRICTED.search(row_label):
         return None
+    row_kind, _ = browser.exposed_media(row_label, [], [])
     candidates = []
+    unnamed_tiles = {}
+    row_bounds = getattr(container, "location", None) if row_kind else None
     controls = []
     for node in budget.walk(container):
         name = browser.label(node)
@@ -40,6 +44,15 @@ def target_in(container, budget, *, picker=False):
             " ".join(name.split()).strip(" .")
         ) or browser.NAMED_MEDIA.fullmatch(" ".join(name.split()).strip(" .")))
         if not graphic and not button:
+            if (row_bounds and not name and attrs.get("tag") == "div"
+                    and not browser.same_node(node, container) and not node.firstChild):
+                rect = getattr(node, "location", None)
+                if (rect and min(rect.width, rect.height) >= 80
+                        and rect.width <= row_bounds.width * 0.85
+                        and rect.height <= row_bounds.height
+                        and row_bounds.left <= rect.left < rect.right <= row_bounds.right
+                        and row_bounds.top <= rect.top < rect.bottom <= row_bounds.bottom):
+                    unnamed_tiles[(rect.left, rect.top, rect.width, rect.height)] = node
             continue
         hint = " ".join((name, attrs.get("class", ""), attrs.get("id", ""))).lower()
         if any(word in hint for word in ("profile picture", "avatar", "emoji")):
@@ -59,10 +72,12 @@ def target_in(container, budget, *, picker=False):
         node, kind = controls[0]
         return Target(node, kind)
     if len(candidates) != 1:
-        return None
+        if row_kind and budget.available() and len(unnamed_tiles) == 1 and not candidates and not controls:
+            return Target(next(iter(unnamed_tiles.values())), row_kind)
+        # Report recognition separately when no safe crop is available.
+        return Target(None, row_kind) if row_kind else None
     node, description = candidates[0]
     # The capture requires positive identification as chat artwork.
-    row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
     kind, _sender = browser.exposed_media(
         row_label, [browser.label(node), *(browser.label(button) for button, _ in controls)], [],
     )

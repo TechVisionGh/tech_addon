@@ -36,9 +36,9 @@ def target_in(container, budget, *, picker=False):
             return None
         attrs = browser.attributes(node)
         graphic = node.role == Role.GRAPHIC or attrs.get("tag") == "img"
-        button = node.role == Role.BUTTON and browser.MEDIA_CONTROL.fullmatch(
+        button = node.role == Role.BUTTON and (browser.MEDIA_CONTROL.fullmatch(
             " ".join(name.split()).strip(" .")
-        )
+        ) or browser.NAMED_MEDIA.fullmatch(" ".join(name.split()).strip(" .")))
         if not graphic and not button:
             continue
         hint = " ".join((name, attrs.get("class", ""), attrs.get("id", ""))).lower()
@@ -94,11 +94,16 @@ def selection(focus, *, latest=False):
                     if target is not None:
                         return target
             return None
-        for index, node in enumerate(browser.ancestors(focus)):
-            if index >= 6:
-                break
-            if RESTRICTED.search(browser.label(node)):
-                return None
+        from itertools import islice
+
+        chain = list(islice(browser.ancestors(focus), 6))
+        if any(RESTRICTED.search(browser.label(node)) for node in chain):
+            return None
+        for index, node in enumerate(chain):
+            if node.role == Role.BUTTON:
+                target = target_in(node, budget.part(35, 0.025))
+                if target is not None:
+                    return target
             if browser.row_kind(node, browser.is_desktop(focus)) is not None:
                 return target_in(node, budget)
             if node.role == Role.TABLEROW and browser.whatsapp_root(focus)[1] is not None:

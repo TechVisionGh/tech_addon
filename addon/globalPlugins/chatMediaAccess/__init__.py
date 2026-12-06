@@ -300,6 +300,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self.tracker.reset()
             self.current_tracker = self.desktop_tracker
             anchor = browser.desktop_anchor(focus)
+            document_focus = focus.role == browser.Role.DOCUMENT
+            if anchor is None and document_focus and monotonic() - self.last_search_at >= self.search_wait:
+                self.last_search_at = monotonic()
+                pane = browser.document_conversation(focus, browser.refresh_budget())
+                if pane is not None:
+                    anchor = browser.anchor_for(pane)
+                    self.last_desktop_anchor = anchor
+                    self.search_wait = SEARCH_SECONDS
             inside_conversation = anchor is not None
             stored = False
             if anchor is None:
@@ -312,7 +320,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     # Back off while no chat is open, so the list stays fast.
                     self.search_wait = SEARCH_SECONDS if anchor else min(self.search_wait * 2, 30)
             unread = None
-            if self.selected_unread and announce and inside_conversation:
+            if self.selected_unread and announce and (inside_conversation or (document_focus and anchor)):
                 selection, selected_at = self.selected_unread
                 if monotonic() - selected_at <= 15:
                     unread = selection
@@ -387,7 +395,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ]
             spoken = [text for text in spoken if text]
             available = len(spoken)
-            if available < min(unread_count, 29) and now - self.unread_started < 3.0:
+            if available < min(unread_count, 29) and now - self.unread_started < 6.0:
                 return  # Let WhatsApp finish loading the unread rows before speaking.
             self.selected_unread = None
             self.unread_started = 0.0

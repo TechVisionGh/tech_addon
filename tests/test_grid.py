@@ -176,6 +176,26 @@ class GridTests(unittest.TestCase):
         self.assertEqual([row.text for row in retry[1] if row.incoming][-3:],
                          [f"Unread {n} 03:27" for n in range(3)])
 
+    def test_document_focus_can_find_chat_and_latest_sticker(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        composer, rows, _ = grid_chat()
+        pane = composer.parent.parent
+        pane.IA2Attributes["id"] = "main"
+        button = Node(Role.BUTTON, "Sticker from Ama")
+        button.location = SimpleNamespace(width=180, height=140)
+        row = Node(Role.TABLEROW, children=[Node(children=[button])])
+        append(rows, row)
+        _, document = browser.whatsapp_root(composer)
+        self.assertIsNone(browser.context(document))
+        active = browser.document_conversation(document, browser.refresh_budget())
+        self.assertTrue(browser.same_node(active[2], pane))
+        self.assertEqual(media.selection(document, latest=True).kind, "sticker")
+        self.assertEqual(media.selection(button).kind, "sticker")
+        row.name = "View once sticker"
+        self.assertIsNone(media.selection(button))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

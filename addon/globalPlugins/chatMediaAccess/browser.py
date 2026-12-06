@@ -508,9 +508,9 @@ def grid_scan(row, budget):
     lines, controls, texts = [], [], []
     direction = None
     message_body = False
-    for node in budget.walk(row, skip=lambda n: not same_node(n, row) and n.role in {Role.EDITABLETEXT, Role.TOOLBAR}):
-        if same_node(node, row):
-            continue
+    nodes = budget.walk(row, skip=lambda n: n.role in {Role.EDITABLETEXT, Role.TOOLBAR})
+    next(nodes, None)  # The outer grid row has no message content of its own.
+    for node in nodes:
         attrs = attributes(node)
         if direction is None:
             direction = whatsapp_direction(attrs)
@@ -621,8 +621,9 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
     # bounded budget. Picking only one layout can hide stickers or GIFs.
     order = []
     row_budget = budget.part(800, 0.24) if latest_only or unread_count else budget.part(300, 0.06)
+    kind = None
     walker = row_budget.walk(
-        main, reverse=True, skip=skip_chrome, stop_at=lambda node: row_kind(node, desktop) is not None)
+        main, reverse=True, skip=skip_chrome, stop_at=lambda node: kind is not None)
     for node in walker:
         kind = row_kind(node, desktop)
         if kind is None:
@@ -723,6 +724,18 @@ def search_pane(starts, budget, *, max_depth=5):
     return None
 
 
+def document_conversation(focus, budget):
+    host, root = whatsapp_root(focus)
+    if host != "whatsapp.desktop" or root is None or not identity(root):
+        return None
+    def skip(node):
+        return attributes(node).get("id") in CHAT_LIST_IDS or node.role == Role.TABLE
+    for node in budget.walk(root, reverse=True, skip=skip):
+        if is_main_pane(node):
+            return host, (root.windowHandle, identity(root)), node
+    return None
+
+
 def find_conversation(focus, budget=None):
     """Locate the open chat from anywhere in WhatsApp, such as the chat list.
 
@@ -735,6 +748,10 @@ def find_conversation(focus, budget=None):
     if root is None or not identity(root):
         return None
     budget = budget or ScanBudget(0.25, 900)
+    if host == "whatsapp.desktop" and focus.role == Role.DOCUMENT:
+        active = document_conversation(focus, budget.part(450, 0.15))
+        if active is not None:
+            return active
     chain = []
     for node in ancestors(focus):
         if same_node(node, root) or node.role == Role.DOCUMENT:
@@ -966,7 +983,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 7", "build: 1.0.1 mixed-media-and-unread"]
+    lines = ["Chat Media Access structure report 8", "build: 1.0.1 document-focus"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")
@@ -1003,7 +1020,9 @@ def structure_report(focus, *, budget=None):
                 path = [found, *list(ancestors(found.parent))[:10]]
                 for depth, node in enumerate(path):
                     lines.append(f"  up {depth}: " + report_line(node, 0))
-            return "\n".join(lines)
+            if found is None:
+                return "\n".join(lines)
+            active = host_name, (), found
         host, _context_key, pane = active
         desktop = host == "whatsapp.desktop"
         lines.append(f"context: {host}")

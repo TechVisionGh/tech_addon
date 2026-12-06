@@ -663,12 +663,17 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
         return None
     unread_count = matching_unread_count(title, unread)
     rows = []
-    text_budget = budget.part(700, 0.18) if latest_only or unread_count else budget.part(360, 0.045)
+    text_budget = None
     row_limit = 1 if latest_only else max(8, min(unread_count + 4, 30))
     # Read mixed row layouts in newest-first order using the same
     # bounded budget. Picking only one layout can hide stickers or GIFs.
     order = []
-    row_budget = budget.part(800, 0.24) if latest_only or unread_count else budget.part(500, 0.15) if desktop else budget.part(300, 0.06)
+    if latest_only or unread_count:
+        row_budget = budget.part(800, 0.24)
+    elif desktop:
+        row_budget = budget.part(600, 0.20)
+    else:
+        row_budget = budget.part(300, 0.06)
     kind = None
     walker = row_budget.walk(
         main, reverse=True, skip=skip_chrome, stop_at=lambda node: kind is not None)
@@ -682,6 +687,9 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
             order.append(key)
             if key in unread_seen:
                 continue
+        if text_budget is None:
+            text_budget = (budget.part(700, 0.18) if latest_only or unread_count
+                           else budget.part(360, 0.075 if desktop else 0.045))
         message = row_message(node, kind, main, desktop, text_budget, latest_only,
                               opening=bool(unread_count), include_outgoing=include_outgoing)
         if message is not None and (not incoming_only or message.incoming):
@@ -993,7 +1001,7 @@ def background_web_typing(saved):
 def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=(), include_outgoing=False, incoming_only=False):
     try:
         host, context_key, pane, locator = anchor
-        if background or not latest_only:
+        if background:
             try:
                 from NVDAObjects.IAccessible import getNVDAObjectFromEvent
 
@@ -1004,7 +1012,7 @@ def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, 
                 # Retain the existing IA2 pane when a fresh lookup is
                 # temporarily unavailable.
                 pass
-        budget = ScanBudget(0.30, 1500) if latest_only else ScanBudget(0.21, 800)
+        budget = ScanBudget(0.30, 1500) if latest_only else ScanBudget(0.30, 900)
         return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing, incoming_only=incoming_only)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
@@ -1094,7 +1102,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 23", "build: 1.0.3 desktop-sent-label"]
+    lines = ["Chat Media Access structure report 24", "build: 1.0.4 desktop-live-pane"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

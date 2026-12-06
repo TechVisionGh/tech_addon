@@ -114,6 +114,13 @@ def selection(focus, *, latest=False):
         chain = list(islice(browser.ancestors(focus), 6))
         if any(RESTRICTED.search(browser.label(node)) for node in chain):
             return None
+        if focus.role == Role.SECTION and len(chain) > 1:
+            # Some WhatsApp accessibility overlays are siblings of the
+            # conversation pane. Inspect just the focused section for a
+            # unique, explicitly named media control.
+            target = target_in(focus, budget.part(120, 0.08))
+            if target is not None:
+                return target
         for index, node in enumerate(chain):
             if node.role == Role.BUTTON:
                 target = target_in(node, budget.part(35, 0.025))

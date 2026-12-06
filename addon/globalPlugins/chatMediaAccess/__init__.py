@@ -545,7 +545,21 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     @script(description=_("Copy a report of the chat's accessibility structure, with all message text hidden"),
             category=CATEGORY)
     def script_structureReport(self, gesture):
-        report = browser.structure_report(api.getFocusObject())
+        focus = api.getFocusObject()
+        report = browser.structure_report(focus)
+        target = media.selection(focus)
+        if target:
+            report += "\nfocused media: " + target.kind
+            if target.obj is not None:
+                try:
+                    bounds = target.obj.location
+                except (AttributeError, COMError, RuntimeError, ValueError):
+                    bounds = None
+                report += f" ({bounds.width} by {bounds.height})" if bounds else " (no bounds)"
+            else:
+                report += " (preview required)"
+        else:
+            report += "\nfocused media: none identified"
         if api.copyToClip(report):
             ui.message(_("Chat structure report copied. Message text is replaced with placeholders."))
         else:

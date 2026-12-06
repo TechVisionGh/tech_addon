@@ -220,6 +220,19 @@ class GridTests(unittest.TestCase):
         self.assertEqual(target.kind, "image")
         self.assertIsNone(target.obj)
 
+    def test_focused_panel_beside_conversation_exposes_its_own_picture(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        button = Node(Role.BUTTON, "Open photo")
+        button.location = SimpleNamespace(width=210, height=150)
+        focus = Node(Role.SECTION, "Reply React Forward Menu", children=[Node(children=[button])])
+        Node(Role.DOCUMENT, children=[Node(children=[focus])])
+        self.assertIsNone(browser.context(focus))
+        target = media.selection(focus)
+        self.assertTrue(browser.same_node(target.obj, button))
+        self.assertIn("focused subtree:", browser.structure_report(focus))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

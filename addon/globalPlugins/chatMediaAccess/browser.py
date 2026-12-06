@@ -993,10 +993,13 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 9", "build: 1.0.1 labeled-media-tile"]
+    lines = ["Chat Media Access structure report 10", "build: 1.0.1 focused-media-panel"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")
+        if focus.role in {Role.SECTION, Role.BUTTON, Role.GRAPHIC}:
+            lines.append("focused subtree:")
+            report_tree(focus, ScanBudget(0.15, 45), lines, max_depth=7)
         if active is None:
             lines.append("context: not recognized")
             for depth, node in enumerate(ancestors(focus)):

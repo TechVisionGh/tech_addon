@@ -435,6 +435,23 @@ class GridTests(unittest.TestCase):
                        continuity="other group", outgoing_announcement=formatting.outgoing_announcement)
         self.assertFalse(tracker.pending)
 
+    def test_sends_announce_when_the_accessibility_tree_only_exposes_the_newest_row(self):
+        from datetime import datetime
+
+        tracker = Tracker()
+        now = datetime(2026, 12, 6, 19, 12)
+        tracker.update("pane", [browser.Message("old", "Earlier reply 19:05", True)], 0,
+                       continuity="same chat")
+        sent = browser.Message("sent", "You: New message 7:12 PM", False)
+        announce = dict(continuity="same chat",
+                        outgoing_announcement=formatting.outgoing_announcement,
+                        recent_outgoing=lambda row: browser.recent_outgoing_text(row, now))
+        tracker.update("pane", [sent], 1, **announce)
+        tracker.update("pane", [browser.Message("new-id", sent.text, False)], 2, **announce)
+        tracker.update("pane", [browser.Message("old-id", "An older message 18:45", False)], 3, **announce)
+        self.assertFalse(browser.recent_outgoing_text(browser.Message("in", "Incoming 19:12", True), now))
+        self.assertEqual(list(tracker.history), ["You sent: New message"])
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

@@ -44,7 +44,7 @@ class Tracker:
         self.last_activity_at = 0.0
 
     def update(self, context, messages, now, *, assistant=False, generating=False,
-               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None, continuity=""):
+               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None, continuity="", recent_outgoing=None):
         keys = tuple(message.key for message in messages)
         changed_chat = bool(continuity and self.continuity and continuity != self.continuity)
         if context != self.context or changed_chat:
@@ -65,6 +65,14 @@ class Tracker:
             self.awaiting.clear()
             if self.known:
                 self.pending.clear()
+                # After an explicit send, WhatsApp can replace every
+                # accessible row and expose just the new outgoing tail.
+                if (not assistant and continuity and outgoing_announcement
+                        and recent_outgoing and recent_outgoing(messages[-1])
+                        and not any(row.text == messages[-1].text for row in self.previous_rows)):
+                    text = outgoing_announcement(messages[-1])
+                    if text:
+                        self.record(text)
         else:
             waiting = self.awaiting.intersection(keys)
             self.awaiting.clear()

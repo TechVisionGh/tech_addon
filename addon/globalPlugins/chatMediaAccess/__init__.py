@@ -454,6 +454,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 text_announcement=formatting.text_announcement,
                 outgoing_announcement=formatting.outgoing_announcement if settings["announceOutgoing"] else None,
                 continuity=title.casefold() if not assistant else "",
+                recent_outgoing=browser.recent_outgoing_text
+                if not background and api.getFocusObject().role == browser.Role.EDITABLETEXT else None,
             )
         for text in tracker.take_recorded():
             self.history.append(formatting.history_entry(title, text))
@@ -531,6 +533,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             (_("Describe the latest visible media"), self.script_describeLatestMedia),
             (_("Show the last media description"), self.script_lastDescription),
             (_("Read the focused voice note transcript"), self.script_transcript),
+            (_("Read the newest received WhatsApp message"), self.script_lastChatMessage),
             (_("Read the latest announcement"), self.script_latest),
             (_("Show recent announcements"), self.script_history),
             (_("Clear recent announcements"), self.script_clearHistory),
@@ -813,7 +816,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.last_desktop_anchor = anchor
 
     @script(description=_("Read the newest received message in the open WhatsApp chat"),
-            category=CATEGORY, gesture="kb:NVDA+f6")
+            category=CATEGORY)
     def script_lastChatMessage(self, gesture):
         status, message = browser.latest_message(
             api.getFocusObject(), self.last_desktop_anchor, remember=self.remember_desktop_anchor, incoming_only=True,
@@ -872,7 +875,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         ui.message(_("Chat announcements paused.") if self.paused
                    else _("Chat announcements resumed."))
 
-    @script(description=_("Toggle automatic chat announcements on or off"), category=CATEGORY)
+    @script(description=_("Toggle automatic chat announcements on or off"),
+            category=CATEGORY, gesture="kb:NVDA+f6")
     def script_toggle(self, gesture):
         settings = config.conf[SECTION]
         if settings["mode"] == "off" or self.paused:
@@ -880,6 +884,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 settings["mode"] = settings["previousMode"]
             self.paused = False
             self.rebaseline()
+            self.schedule_refresh()
         else:
             settings["previousMode"] = settings["mode"]
             settings["mode"] = "off"

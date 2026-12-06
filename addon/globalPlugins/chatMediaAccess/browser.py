@@ -2,6 +2,7 @@
 
 import re
 from time import monotonic
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from comtypes import COMError
@@ -244,6 +245,20 @@ def whatsapp_direction(attrs):
 USAGE_HINT = re.compile(r"\bfor more options\b.*$", re.IGNORECASE)
 OUTGOING_LABEL = re.compile(r"^(?:you\s*[:,]|(?:message )?sent by you\b)", re.IGNORECASE)
 MESSAGE_TIME = re.compile(r"\b[0-2]?\d:[0-5]\d\b")
+
+
+def recent_outgoing_text(message, now=None):
+    if message.incoming or message.voice_note or message.media_kind:
+        return False
+    stamp = re.search(r"\b(\d{1,2}:[0-5]\d)(?:\s*([AP]M))?\s*$",
+                      message.text, re.IGNORECASE)
+    if stamp is None or not message.text[:stamp.start()].strip():
+        return False
+    now = now or datetime.now()
+    fmt = "%I:%M%p" if stamp[2] else "%H:%M"
+    value = stamp[1].zfill(5) + (stamp[2] or "").upper()
+    return any(value == (now - timedelta(minutes=offset)).strftime(fmt)
+               for offset in (0, 1))
 
 
 def desktop_message_label(node):
@@ -1061,7 +1076,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 19", "build: 1.0.1 sent-message-and-latest-reply"]
+    lines = ["Chat Media Access structure report 20", "build: 1.0.1 automatic-send-and-toggle"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

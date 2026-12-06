@@ -85,6 +85,16 @@ def text_announcement(text):
     return without_time(UNSAVED_MARK.sub(r"\1", text or ""))
 
 
+def outgoing_announcement(message):
+    if message.voice_note:
+        return voice_announcement(message)
+    if message.media_kind:
+        return _("You sent: {media}").format(media=media_announcement(message))
+    text = text_announcement(message.text)
+    text = re.sub(r"^you\s*[:,]\s*", "", text, flags=re.IGNORECASE)
+    return _("You sent: {text}").format(text=text) if text else ""
+
+
 def activity_announcement(activity):
     kind, sender = activity
     sender = clean_sender(sender)

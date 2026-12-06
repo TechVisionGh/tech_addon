@@ -346,6 +346,36 @@ class GridTests(unittest.TestCase):
         with unittest.mock.patch.object(vision, "_request", side_effect=local_request):
             self.assertEqual(vision.describe_image(expected), "A test image.")
 
+    def test_automatic_direction_for_text_and_voice_in_direct_and_group_chats(self):
+        for header in ("Contact info Ama", "Group info Family"):
+            with self.subTest(header=header):
+                composer, rows, _ = grid_chat()
+                composer.parent.parent.firstChild.next.firstChild.next.name = header
+                tracker = Tracker()
+                initial = browser.snapshot(composer, include_outgoing=True)
+                tracker.update(initial[0], initial[1], 0)
+                append(rows, bubble("You: Test reply", "03:26", status="Delivered"))
+                append(rows, bubble("Ama New reply", "03:27"))
+                append(rows, Node(Role.TABLEROW, children=[
+                    Node(Role.STATICTEXT, "You: Voice message 0:09 03:28"),
+                    Node(Role.BUTTON, "Play voice message 0:09"),
+                    Node(Role.GRAPHIC, "Sent"),
+                ]))
+                append(rows, Node(Role.TABLEROW, children=[
+                    Node(Role.STATICTEXT, "Ama Voice message 0:12 03:29"),
+                    Node(Role.BUTTON, "Play voice message 0:12"),
+                ]))
+                sample = browser.snapshot(composer, include_outgoing=True)
+                for now in (1, 2):
+                    tracker.update(sample[0], sample[1], now,
+                                   media_announcement=formatting.media_announcement,
+                                   text_announcement=formatting.text_announcement,
+                                   outgoing_announcement=formatting.outgoing_announcement)
+                self.assertEqual(list(tracker.pending), [
+                    "You sent: Test reply", "Ama New reply",
+                    "Your voice message. 9 seconds.", "Incoming voice message from Ama. 12 seconds.",
+                ])
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

@@ -33,6 +33,7 @@ config.conf.spec[SECTION] = {
     "previousMode": "option('pause', 'immediate', default='immediate')",
     "pauseMs": "integer(default=650, min=250, max=3000)",
     "summarize": "boolean(default=False)",
+    "announceOutgoing": "boolean(default=True)",
     "announceTyping": "boolean(default=True)",
     "announceRecording": "boolean(default=True)",
     # Off by default: reading private chats aloud while another app is in
@@ -75,6 +76,8 @@ class ChatSettings(SettingsPanel):
         )
         self.summarize = helper.addItem(wx.CheckBox(self, label=_("Summarize bursts")))
         self.summarize.SetValue(settings["summarize"])
+        self.outgoing = helper.addItem(wx.CheckBox(self, label=_("Announce messages you send in WhatsApp")))
+        self.outgoing.SetValue(settings["announceOutgoing"])
         self.typing = helper.addItem(
             wx.CheckBox(self, label=_("Announce when someone is typing in WhatsApp"))
         )
@@ -122,6 +125,7 @@ class ChatSettings(SettingsPanel):
         settings["mode"] = mode
         settings["pauseMs"] = self.pause.GetValue()
         settings["summarize"] = self.summarize.GetValue()
+        settings["announceOutgoing"] = self.outgoing.GetValue()
         settings["announceTyping"] = self.typing.GetValue()
         settings["announceRecording"] = self.recording.GetValue()
         settings["backgroundWhatsApp"] = self.background.GetValue()
@@ -334,6 +338,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     self.unread_started = 0.0
             sample = browser.desktop_sample(
                 anchor, background=stored, unread=unread, unread_seen=self.unread_rows,
+                include_outgoing=settings["announceOutgoing"],
             ) if anchor else None
             if stored and sample is not None and sample[0] != self.desktop_tracker.context:
                 sample = None
@@ -346,7 +351,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             return
 
         self.current_tracker = self.tracker
-        sample = browser.snapshot(focus)
+        sample = browser.snapshot(focus, include_outgoing=settings["announceOutgoing"])
         self.ready = bool(sample and sample[1])
         if sample is None:
             self.focus_kind = "other"
@@ -364,7 +369,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         if self.desktop_anchor and announce and due:
             self.background_due = False
             self.last_background_at = now
-            desktop = browser.desktop_sample(self.desktop_anchor, background=True)
+            desktop = browser.desktop_sample(
+                self.desktop_anchor, background=True, include_outgoing=settings["announceOutgoing"],
+            )
             if desktop and desktop[0] == self.desktop_tracker.context:
                 self.process(self.desktop_tracker, desktop, settings, announce=True, background=True)
             elif desktop:
@@ -415,6 +422,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 active, rows, now, assistant=assistant, generating=bool(activity) if assistant else False,
                 streaming=settings["streaming"], media_announcement=formatting.media_announcement,
                 text_announcement=formatting.text_announcement,
+                outgoing_announcement=formatting.outgoing_announcement if settings["announceOutgoing"] else None,
             )
         for text in tracker.take_recorded():
             self.history.append(formatting.history_entry(title, text))

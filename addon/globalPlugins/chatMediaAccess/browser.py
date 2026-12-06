@@ -328,7 +328,7 @@ MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|
 # Media in unlabelled Desktop grid rows can be exposed only as a
 # button. The row may have neither a message text nor a timestamp.
 MEDIA_CONTROL = re.compile(
-    r"^(?:(?:open|view|show|play)\s+(?:(?:the|a|an)\s+)?)?(photo|image|picture|sticker|video|gif)"
+    r"^(?:(?:open|view|show|play)\s+(?:(?:the|a|an)\s+)?)?(?:animated\s+)?(photo|image|picture|sticker|video|gif)"
     r"(?:\s*(?:[,.:]\s*)?[0-2]?\d:[0-5]\d(?:\s*[AP]M)?)?$",
     re.IGNORECASE,
 )
@@ -538,7 +538,7 @@ def grid_scan(row, budget):
     return " ".join(lines)[:6000], direction, controls, texts, message_body
 
 
-def grid_message(node, key, budget, latest_only, *, opening=False):
+def grid_message(node, key, budget, latest_only, *, opening=False, include_outgoing=False):
     row_budget = budget.part(160, 0.08) if latest_only else (
         budget.part(120, 0.04) if opening else budget.part(60, 0.02)
     )
@@ -551,7 +551,7 @@ def grid_message(node, key, budget, latest_only, *, opening=False):
     if not (note or media_kind or MESSAGE_TIME.search(value) or (message_body and value) or emoji_only):
         return None
     incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
-    if not (incoming or latest_only):
+    if not (incoming or latest_only or include_outgoing):
         return Message(str(key), "", False)
     if note is not None:
         sender, seconds = note
@@ -562,7 +562,7 @@ def grid_message(node, key, budget, latest_only, *, opening=False):
     return Message(str(key), value, bool(incoming))
 
 
-def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=False):
+def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=False, include_outgoing=False):
     attrs = attributes(node)
     key = attrs.get("data-id") or attrs.get("id") or identity(node)
     if not key:
@@ -570,7 +570,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
     direction = whatsapp_direction(attrs)
     value = desktop_message_label(node) if desktop else ""
     if kind == ROW_GRID:
-        return grid_message(node, key, text_budget, latest_only, opening=opening)
+        return grid_message(node, key, text_budget, latest_only, opening=opening, include_outgoing=include_outgoing)
     if direction is None and not value:
         return None
     if desktop and direction is None:
@@ -583,7 +583,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
             if direction is not None:
                 break
     incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
-    if not (incoming or latest_only):
+    if not (incoming or latest_only or include_outgoing):
         return Message(str(key), "", False)
     value = USAGE_HINT.sub("", value).strip(" ,.;")
     controls, text = voice_labels(node, text_budget)
@@ -606,7 +606,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=
     return Message(str(key), body, bool(incoming))
 
 
-def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unread_seen=()):
+def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unread_seen=(), include_outgoing=False):
     desktop = context_key[0] == "whatsapp.desktop"
     header = direct_header(main)
     if header is None and desktop:
@@ -645,7 +645,7 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None, unrea
             if key in unread_seen:
                 continue
         message = row_message(node, kind, main, desktop, text_budget, latest_only,
-                              opening=bool(unread_count))
+                              opening=bool(unread_count), include_outgoing=include_outgoing)
         if message is not None:
             rows.append(message)
             if len(rows) >= row_limit:
@@ -911,7 +911,7 @@ def desktop_anchor(focus, *, search=False):
     return None
 
 
-def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=()):
+def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=(), include_outgoing=False):
     try:
         host, context_key, pane, locator = anchor
         if background:
@@ -926,19 +926,20 @@ def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, 
                 # temporarily unavailable.
                 pass
         budget = ScanBudget(0.30, 1500) if latest_only else refresh_budget()
-        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen)
+        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only, unread=unread, unread_seen=unread_seen, include_outgoing=include_outgoing)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
 
-def snapshot(focus):
+def snapshot(focus, *, include_outgoing=False):
     try:
         active = context(focus)
         if active is None:
             return None
         host, context_key, main = active
-        adapter = chatgpt if host == "chatgpt.com" else whatsapp
-        return adapter(main, refresh_budget(), (host, *context_key))
+        if host == "chatgpt.com":
+            return chatgpt(main, refresh_budget(), (host, *context_key))
+        return whatsapp(main, refresh_budget(), (host, *context_key), include_outgoing=include_outgoing)
     except (AttributeError, COMError, RuntimeError, ValueError):
         # Controls may disappear between any two accessibility calls.
         return None
@@ -1014,7 +1015,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 16", "build: 1.0.1 clipboard-and-file-vision"]
+    lines = ["Chat Media Access structure report 17", "build: 1.0.1 whatsapp-message-direction"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

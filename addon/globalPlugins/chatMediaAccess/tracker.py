@@ -38,7 +38,7 @@ class Tracker:
         self.last_activity_at = 0.0
 
     def update(self, context, messages, now, *, assistant=False, generating=False,
-               streaming=False, media_announcement=None, text_announcement=None):
+               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None):
         keys = tuple(message.key for message in messages)
         if context != self.context:
             self.reset(context)
@@ -58,7 +58,15 @@ class Tracker:
                 self.pending.clear()
         else:
             for message in messages[anchor + 1:]:
-                if message.incoming and message.key not in old_keys:
+                if message.key in old_keys:
+                    continue
+                if not message.incoming:
+                    if not assistant and outgoing_announcement:
+                        text = outgoing_announcement(message)
+                        if text:
+                            self.record(text)
+                    continue
+                if message.incoming:
                     if assistant:
                         self.streams[message.key] = ("", now, "", False)
                     elif (message.voice_note or message.media_kind) and media_announcement is not None:

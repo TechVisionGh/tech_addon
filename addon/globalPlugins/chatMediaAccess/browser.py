@@ -325,12 +325,26 @@ MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|
                          r"[ ,.:]+[0-2]?\d:[0-5]\d(?:\s*[AP]M)?$", re.IGNORECASE)
 
 
+# Media in unlabelled Desktop grid rows can be exposed only as a
+# button. The row may have neither a message text nor a timestamp.
+MEDIA_CONTROL = re.compile(
+    r"^(?:(?:open|view|show)\s+(?:the\s+)?)?(photo|image|picture|sticker|video|gif)"
+    r"(?:\s*(?:[,.:]\s*)?[0-2]?\d:[0-5]\d(?:\s*[AP]M)?)?$",
+    re.IGNORECASE,
+)
+PICTURE_IN_PICTURE = re.compile(r"^picture[- ]in[- ]picture(?:\b|$)", re.IGNORECASE)
+
+
 def exposed_media(value, controls, text):
     match = MEDIA_LABEL.fullmatch(value)
     if match:
         return MEDIA_KIND[match["kind"].lower()], clean_sender(match["sender"] or "")
     for item in (*controls, *text):
-        kind = MEDIA_KIND.get(item.lower().removeprefix("open ").strip(" ."))
+        name = " ".join(item.split()).strip(" .")
+        control = MEDIA_CONTROL.fullmatch(name)
+        kind = MEDIA_KIND[control[1].lower()] if control else ""
+        if not kind and PICTURE_IN_PICTURE.match(name):
+            kind = "image"
         if kind:
             timestamp = MESSAGE_TIME.search(value)
             sender = value[:timestamp.start()] if timestamp else ""
@@ -506,18 +520,18 @@ def grid_scan(row, budget):
 def grid_message(node, key, budget, latest_only):
     text, direction, controls, texts = grid_scan(node, budget.part(60, 0.02))
     value = USAGE_HINT.sub("", label(node) or text).strip(" ,.;")
-    # Date dividers and notices such as "Ama added Kofi" carry no time.
-    if not value or not (MESSAGE_TIME.search(value) or voice.VOICE.search(value)):
+    note = voice.details(value, controls, texts)
+    media_kind, sender = exposed_media(value, controls, texts)
+    # Date dividers and notices carry no message time or media control.
+    if not (note or media_kind or MESSAGE_TIME.search(value)):
         return None
     incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
     if not (incoming or latest_only):
         return Message(str(key), "", False)
-    note = voice.details(value, controls, texts)
     if note is not None:
         sender, seconds = note
         return Message(str(key), incoming=bool(incoming), voice_note=True,
                        sender=sender, duration_seconds=seconds)
-    media_kind, sender = exposed_media(value, controls, texts)
     if media_kind:
         return Message(str(key), value, bool(incoming), sender=sender, media_kind=media_kind)
     return Message(str(key), value, bool(incoming))
@@ -589,6 +603,11 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
     for node in walker:
         kind = row_kind(node, desktop)
         if kind is None:
+            continue
+        if latest_only:
+            message = row_message(node, kind, main, desktop, text_budget, latest_only=True)
+            if message is not None:
+                return Sample((*context_key, pane_id), [message], activity, title)
             continue
         candidates.append((kind, node))
         best = kind if best is None else min(best, kind)

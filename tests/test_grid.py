@@ -70,6 +70,27 @@ class GridTests(unittest.TestCase):
         tracker.update(sample[0], sample[1], 2, text_announcement=formatting.text_announcement)
         self.assertEqual(list(tracker.pending), ["Kofi Are we still meeting?"])
 
+    def test_picture_only_grid_rows_are_read_without_text_or_timestamp(self):
+        composer, rows, _ = grid_chat()
+        for caption in ("Open picture", "Picture-in-picture preview 09:35"):
+            picture = Node(Role.TABLEROW, children=[Node(children=[Node(children=[
+                Node(attrs={"class": "false false"}, children=[Node(children=[
+                    Node(Role.BUTTON, "Ama A."),
+                    Node(Role.BUTTON, caption),
+                ])]),
+            ])])])
+            append(rows, picture)
+            status, message = browser.latest_message(composer)
+            self.assertEqual((status, message.media_kind), ("ok", "image"))
+            self.assertEqual(browser.snapshot(composer)[1][-1].media_kind, "image")
+
+    def test_latest_lookup_skips_a_newer_notice_without_hiding_picture(self):
+        composer, rows, _ = grid_chat()
+        append(rows, Node(Role.TABLEROW, children=[Node(Role.BUTTON, "Open picture")]))
+        append(rows, Node(Role.TABLEROW, children=[Node(Role.STATICTEXT, "Ama added Kofi")]))
+        status, message = browser.latest_message(composer)
+        self.assertEqual((status, message.media_kind), ("ok", "image"))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

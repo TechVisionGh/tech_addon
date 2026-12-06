@@ -142,6 +142,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.last_desktop_anchor = None
         self.desktop_activity = None
         self.selected_unread = None
+        self.unread_started = 0.0
         self.focus_kind = "other"
         self.vision_job = None
         self.beep_timer = None
@@ -210,6 +211,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     unread = browser.chat_list_unread(obj)
                     if unread:
                         self.selected_unread = (unread, monotonic())
+                        self.unread_started = 0.0
                     self.schedule_refresh()
             else:
                 self.selected_unread = None
@@ -359,10 +361,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 activity = event_activity
         assistant = active[0] == "chatgpt.com"
         unread_count = getattr(sample, "unread_count", 0)
-        if unread_count and rows:
-            self.selected_unread = None
-            tracker.reset(active)
-            tracker.known = tuple(row.key for row in rows)
+        if unread_count:
+            if not self.unread_started:
+                self.unread_started = now
             messages = [row for row in rows if row.incoming][-min(unread_count, 29):]
             spoken = [
                 formatting.media_announcement(row) if row.voice_note or row.media_kind
@@ -371,6 +372,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             ]
             spoken = [text for text in spoken if text]
             available = len(spoken)
+            if available < min(unread_count, 29) and now - self.unread_started < 1.8:
+                return  # Let WhatsApp finish loading the unread rows before speaking.
+            self.selected_unread = None
+            self.unread_started = 0.0
+            tracker.reset(active)
+            tracker.known = tuple(row.key for row in rows)
             if available < unread_count:
                 spoken.insert(0, _("Reading {available} of {total} unread messages available to NVDA.").format(
                     available=available, total=unread_count,

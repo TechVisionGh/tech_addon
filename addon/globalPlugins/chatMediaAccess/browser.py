@@ -328,7 +328,7 @@ MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|
 # Media in unlabelled Desktop grid rows can be exposed only as a
 # button. The row may have neither a message text nor a timestamp.
 MEDIA_CONTROL = re.compile(
-    r"^(?:(?:open|view|show)\s+(?:the\s+)?)?(photo|image|picture|sticker|video|gif)"
+    r"^(?:(?:open|view|show|play)\s+(?:the\s+)?)?(photo|image|picture|sticker|video|gif)"
     r"(?:\s*(?:[,.:]\s*)?[0-2]?\d:[0-5]\d(?:\s*[AP]M)?)?$",
     re.IGNORECASE,
 )
@@ -474,7 +474,8 @@ def row_kind(node, desktop):
     attrs = attributes(node)
     if desktop and marked_desktop_row(node):
         value = desktop_message_label(node)
-        if MESSAGE_TIME.search(value) or voice.VOICE.search(value):
+        if (MESSAGE_TIME.search(value) or voice.VOICE.search(value)
+                or exposed_media(value, [value], [])[0]):
             return ROW_MARKED
     if whatsapp_direction(attrs) is not None:
         return ROW_STANDARD
@@ -495,11 +496,14 @@ def grid_scan(row, budget):
     """Read a grid row in one walk: text, buttons, leaf labels and direction."""
     lines, controls, texts = [], [], []
     direction = None
+    message_body = False
     for node in budget.walk(row, skip=lambda n: not same_node(n, row) and n.role in {Role.EDITABLETEXT, Role.TOOLBAR}):
         if same_node(node, row):
             continue
+        attrs = attributes(node)
         if direction is None:
-            direction = whatsapp_direction(attributes(node))
+            direction = whatsapp_direction(attrs)
+        message_body = message_body or "copyable-text" in attrs.get("class", "").split()
         name = label(node)
         if not name:
             continue
@@ -517,16 +521,19 @@ def grid_scan(row, budget):
                 and MESSAGE_TIME.search(name):
             # Some builds put the whole message in one container's label.
             lines.append(name)
-    return " ".join(lines)[:6000], direction, controls, texts
+    return " ".join(lines)[:6000], direction, controls, texts, message_body
 
 
-def grid_message(node, key, budget, latest_only):
-    text, direction, controls, texts = grid_scan(node, budget.part(160, 0.08) if latest_only else budget.part(60, 0.02))
+def grid_message(node, key, budget, latest_only, *, opening=False):
+    row_budget = budget.part(160, 0.08) if latest_only else (
+        budget.part(120, 0.04) if opening else budget.part(60, 0.02)
+    )
+    text, direction, controls, texts, message_body = grid_scan(node, row_budget)
     value = USAGE_HINT.sub("", label(node) or text).strip(" ,.;")
     note = voice.details(value, controls, texts)
     media_kind, sender = exposed_media(value, controls, texts)
     # Date dividers and notices carry no message time or media control.
-    if not (note or media_kind or MESSAGE_TIME.search(value)):
+    if not (note or media_kind or MESSAGE_TIME.search(value) or (message_body and value)):
         return None
     incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
     if not (incoming or latest_only):
@@ -540,7 +547,7 @@ def grid_message(node, key, budget, latest_only):
     return Message(str(key), value, bool(incoming))
 
 
-def row_message(node, kind, main, desktop, text_budget, latest_only):
+def row_message(node, kind, main, desktop, text_budget, latest_only, *, opening=False):
     attrs = attributes(node)
     key = attrs.get("data-id") or attrs.get("id") or identity(node)
     if not key:
@@ -548,7 +555,7 @@ def row_message(node, kind, main, desktop, text_budget, latest_only):
     direction = whatsapp_direction(attrs)
     value = desktop_message_label(node) if desktop else ""
     if kind == ROW_GRID:
-        return grid_message(node, key, text_budget, latest_only)
+        return grid_message(node, key, text_budget, latest_only, opening=opening)
     if direction is None and not value:
         return None
     if desktop and direction is None:
@@ -610,7 +617,7 @@ def whatsapp(main, budget, context_key, *, latest_only=False, unread=None):
         if kind is None:
             continue
         if unread_count:
-            message = row_message(node, kind, main, desktop, text_budget, latest_only=False)
+            message = row_message(node, kind, main, desktop, text_budget, latest_only=False, opening=True)
             if message is not None:
                 rows.append(message)
                 if len(rows) >= row_limit:
@@ -959,7 +966,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 5", "build: 1.0.1 unread-on-open"]
+    lines = ["Chat Media Access structure report 6", "build: 1.0.1 media-controls-and-unread-retry"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

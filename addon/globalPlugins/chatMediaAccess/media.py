@@ -1,4 +1,4 @@
-"""Find explicit WhatsApp media and capture only a visible graphic."""
+"""Find explicit WhatsApp media and capture only visible artwork."""
 
 import ctypes
 from ctypes import wintypes
@@ -29,12 +29,17 @@ def target_in(container, budget, *, picker=False):
     if RESTRICTED.search(browser.label(container)):
         return None
     candidates = []
+    controls = []
     for node in budget.walk(container):
         name = browser.label(node)
         if RESTRICTED.search(name):
             return None
         attrs = browser.attributes(node)
-        if node.role != Role.GRAPHIC and attrs.get("tag") != "img":
+        graphic = node.role == Role.GRAPHIC or attrs.get("tag") == "img"
+        button = node.role == Role.BUTTON and browser.MEDIA_CONTROL.fullmatch(
+            " ".join(name.split()).strip(" .")
+        )
+        if not graphic and not button:
             continue
         hint = " ".join((name, attrs.get("class", ""), attrs.get("id", ""))).lower()
         if any(word in hint for word in ("profile picture", "avatar", "emoji")):
@@ -42,14 +47,25 @@ def target_in(container, budget, *, picker=False):
         location = node.location
         if not location or location.width < 40 or location.height < 40:
             continue
-        description = name if name.lower() not in GENERIC else ""
-        candidates.append((node, description))
+        if button:
+            # WhatsApp can expose the whole thumbnail as a focusable button.
+            # Ignore small toolbar icons and generic playback controls.
+            if min(location.width, location.height) >= 64:
+                controls.append((node, browser.MEDIA_KIND[button[1].lower()]))
+        if graphic:
+            description = name if name.lower() not in GENERIC else ""
+            candidates.append((node, description))
+    if not candidates and len(controls) == 1:
+        node, kind = controls[0]
+        return Target(node, kind)
     if len(candidates) != 1:
         return None
     node, description = candidates[0]
     # The capture requires positive identification as chat artwork.
     row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
-    kind, _sender = browser.exposed_media(row_label, [browser.label(node)], [])
+    kind, _sender = browser.exposed_media(
+        row_label, [browser.label(node), *(browser.label(button) for button, _ in controls)], [],
+    )
     if not kind and browser.marked_desktop_row(container):
         return None
     if not kind and not browser.same_node(container, node) and not picker:
@@ -73,7 +89,7 @@ def selection(focus, *, latest=False):
         if latest and active:
             pane = active[2]
             for node in budget.walk(pane, reverse=True):
-                if browser.marked_desktop_row(node) or browser.whatsapp_direction(browser.attributes(node)) is not None:
+                if browser.row_kind(node, active[0] == "whatsapp.desktop") is not None:
                     target = target_in(node, budget.part(80, 0.03))
                     if target is not None:
                         return target
@@ -83,7 +99,9 @@ def selection(focus, *, latest=False):
                 break
             if RESTRICTED.search(browser.label(node)):
                 return None
-            if browser.marked_desktop_row(node) or browser.whatsapp_direction(browser.attributes(node)) is not None:
+            if browser.row_kind(node, browser.is_desktop(focus)) is not None:
+                return target_in(node, budget)
+            if node.role == Role.TABLEROW and browser.whatsapp_root(focus)[1] is not None:
                 return target_in(node, budget)
             if index < 3 and re.search(r"\bsticker\b", browser.label(node), re.IGNORECASE):
                 target = target_in(node, budget, picker=True)

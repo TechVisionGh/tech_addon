@@ -122,6 +122,32 @@ class GridTests(unittest.TestCase):
         self.assertEqual(incoming, [f"Unread message {n} 03:27" for n in range(12)])
         self.assertEqual(browser.desktop_sample(anchor, unread=("Other group", 12)).unread_count, 0)
 
+    def test_unread_grid_text_accepts_real_message_body_without_timestamp(self):
+        composer, rows, _ = grid_chat()
+        for n in range(4):
+            append(rows, Node(Role.TABLEROW, children=[
+                Node(attrs={"class": "copyable-text"}, children=[Node(Role.STATICTEXT, f"Message {n}")])
+            ]))
+        sample = browser.desktop_sample(browser.desktop_anchor(composer), unread=("Ama Mensah", 4))
+        self.assertEqual([row.text for row in sample[1] if row.incoming][-4:],
+                         [f"Message {n}" for n in range(4)])
+
+    def test_photo_and_sticker_buttons_can_be_selected_from_grid_rows(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        composer, rows, _ = grid_chat()
+        for label, kind in (("Open picture", "image"), ("Sticker", "sticker")):
+            button = Node(Role.BUTTON, label)
+            button.location = SimpleNamespace(width=180, height=140)
+            row = Node(Role.TABLEROW, children=[Node(children=[button])])
+            append(rows, row)
+            for target in (media.selection(button), media.selection(composer, latest=True)):
+                self.assertIsNotNone(target)
+                self.assertEqual(target.kind, kind)
+                self.assertTrue(browser.same_node(target.obj, button))
+            self.assertEqual(browser.latest_message(composer)[1].media_kind, kind)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

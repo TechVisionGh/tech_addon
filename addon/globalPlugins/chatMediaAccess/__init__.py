@@ -87,7 +87,7 @@ class ChatSettings(SettingsPanel):
         ))
         self.recording.SetValue(settings["announceRecording"])
         self.background = helper.addItem(wx.CheckBox(
-            self, label=_("Read the open WhatsApp Desktop chat while another app is active")
+            self, label=_("Announce WhatsApp activity when another tab or app is active")
         ))
         self.background.SetValue(settings["backgroundWhatsApp"])
         self.vision = helper.addItem(wx.CheckBox(
@@ -145,6 +145,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         self.desktop_anchor = None
         self.last_desktop_anchor = None
         self.desktop_activity = None
+        self.web_typing_anchor = None
+        self.web_activity = Tracker()
+        self.last_web_typing_at = 0.0
         self.selected_unread = None
         self.unread_started = 0.0
         self.unread_rows = {}
@@ -180,6 +183,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             pass
         self.tracker.reset()
         self.desktop_tracker.reset()
+        self.web_activity.reset()
+        self.web_typing_anchor = None
         self.history.clear()
         self.last_description = None
         self.desktop_anchor = None
@@ -348,6 +353,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 self.desktop_anchor = anchor
                 self.last_desktop_anchor = anchor
                 self.process(self.desktop_tracker, sample, settings, announce=announce)
+            self.poll_web_typing(settings, announce=announce)
             return
 
         self.current_tracker = self.tracker
@@ -358,7 +364,12 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             self.tracker.reset()
         else:
             self.focus_kind = sample[0][0]
+            if self.focus_kind == "web.whatsapp.com":
+                if settings["backgroundWhatsApp"]:
+                    self.web_typing_anchor = browser.web_typing_anchor(focus, sample.title)
+                self.prepare_web_activity(sample)
             self.process(self.tracker, sample, settings, announce=announce)
+        self.poll_web_typing(settings, announce=announce)
 
         if not settings["backgroundWhatsApp"]:
             self.desktop_anchor = None
@@ -377,6 +388,25 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             elif desktop:
                 self.desktop_anchor = None
                 self.desktop_tracker.reset()
+
+    def prepare_web_activity(self, sample):
+        context = (sample[0], sample.title.casefold())
+        if self.web_activity.context != context:
+            self.web_activity.reset(context)
+
+    def poll_web_typing(self, settings, *, announce):
+        if not settings["backgroundWhatsApp"]:
+            self.web_typing_anchor = None
+            return
+        if not announce or self.focus_kind == "web.whatsapp.com" or not self.web_typing_anchor:
+            return
+        now = monotonic()
+        if now - self.last_web_typing_at < 0.8:
+            return
+        self.last_web_typing_at = now
+        activity = browser.background_web_typing(self.web_typing_anchor)
+        if self.web_activity.new_activity(activity, now) and settings["announceTyping"]:
+            ui.message(_("WhatsApp. ") + formatting.activity_announcement(activity), speechPriority=Spri.NOW)
 
     def process(self, tracker, sample, settings, *, announce, background=False):
         active, rows, activity = sample
@@ -434,7 +464,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         prefix = _("WhatsApp. ") if background else ""
         parts = []
         priority = None
-        if not assistant and tracker.new_activity(activity, now):
+        activity_tracker = self.web_activity if active[0] == "web.whatsapp.com" else tracker
+        if not assistant and activity_tracker.new_activity(activity, now):
             option = "announceTyping" if activity[0] == "typing" else "announceRecording"
             if settings[option]:
                 parts.append(formatting.activity_announcement(activity))

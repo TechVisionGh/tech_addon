@@ -376,6 +376,34 @@ class GridTests(unittest.TestCase):
                     "Your voice message. 9 seconds.", "Incoming voice message from Ama. 12 seconds.",
                 ])
 
+    def test_background_web_typing_checks_the_saved_direct_or_group_chat(self):
+        from types import SimpleNamespace
+
+        for title, live, expected in (
+            ("Ama", "Ama is typing a message…", ("typing", "Ama")),
+            ("Family", "\u200eAma and Kofi are typing…", ("typing", "Ama and Kofi")),
+        ):
+            with self.subTest(title=title):
+                chat_title = Node(Role.STATICTEXT, title, app="chrome")
+                status = Node(Role.STATICTEXT, "online", app="chrome")
+                header = Node(attrs={"tag": "header"}, app="chrome",
+                              children=[chat_title, status])
+                message = Node(Role.SECTION, "Older message", app="chrome")
+                pane = Node(app="chrome", attrs={"id": "main"}, children=[header, message])
+                document = Node(Role.DOCUMENT, app="chrome", value="https://web.whatsapp.com/",
+                                children=[pane])
+                saved = browser.web_typing_anchor(message, title)
+                self.assertIsNotNone(saved)
+                backend = SimpleNamespace(getNVDAObjectFromEvent=lambda *args: pane)
+                with unittest.mock.patch.dict(sys.modules, {"NVDAObjects.IAccessible": backend}):
+                    status.name = live
+                    self.assertEqual(browser.background_web_typing(saved), expected)
+                    chat_title.name = "Different chat"
+                    self.assertIsNone(browser.background_web_typing(saved))
+                    chat_title.name = title
+                    document.value = "https://example.org/"
+                    self.assertIsNone(browser.background_web_typing(saved))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

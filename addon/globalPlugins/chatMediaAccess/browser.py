@@ -106,10 +106,12 @@ def context(focus):
         if pane is None:
             return None
         return "whatsapp.desktop", (document.windowHandle, identity(document)), pane
-    if main is None or not composer:
+    if main is None:
         return None
     url = urlsplit(document.value or "")
     if url.scheme != "https" or url.hostname not in HOSTS or not identity(document):
+        return None
+    if url.hostname == "chatgpt.com" and not composer:
         return None
     return url.hostname, (document.windowHandle, identity(document), url.path), main
 
@@ -316,7 +318,7 @@ def direct_header(pane):
 
 ACTIVITY_STATUS = re.compile(
     r"^(?:(?P<sender>[^\r\n]+?)\s+(?:(?:is|are)\s+)?)?"
-    r"(?P<activity>typing|recording(?: (?:audio|(?:a )?voice (?:message|note)))?)[ .…]*$",
+    r"(?P<activity>typing(?: a message)?|recording(?: (?:audio|(?:a )?voice (?:message|note)))?)[ .…]*$",
     re.IGNORECASE,
 )
 MEDIA_KIND = {"sticker": "sticker", "photo": "image", "image": "image",
@@ -366,15 +368,18 @@ def exposed_media(value, controls, text):
     return "", ""
 
 
+ACTIVITY_DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+
+
 def activity_from_text(value):
     # Some WebView builds combine the participant name and live status
     # with a comma or a line break, and others expose the status alone.
-    candidate = " ".join(value.split())
+    candidate = " ".join(value.translate(ACTIVITY_DIRECTION_MARKS).split())
     match = ACTIVITY_STATUS.fullmatch(candidate)
     if not match:
         return None
     sender = clean_sender(match["sender"] or "")
-    kind = "typing" if match["activity"].lower() == "typing" else "recording"
+    kind = "typing" if match["activity"].lower().startswith("typing") else "recording"
     return kind, sender
 
 
@@ -911,6 +916,47 @@ def desktop_anchor(focus, *, search=False):
     return None
 
 
+def web_typing_anchor(focus, title):
+    if not title:
+        return None
+    active = context(focus)
+    if active is not None and active[0] == "web.whatsapp.com":
+        return anchor_for(active), title
+    return None
+
+
+def background_web_typing(saved):
+    """Read only the saved WhatsApp Web chat header from a background tab."""
+    try:
+        anchor, title = saved
+        _, context_key, pane, locator = anchor
+        from NVDAObjects.IAccessible import getNVDAObjectFromEvent
+
+        if all(item is not None for item in locator):
+            try:
+                fresh = getNVDAObjectFromEvent(*locator)
+            except (COMError, OSError, RuntimeError, ValueError):
+                fresh = None
+            if fresh is not None:
+                if not same_node(fresh, pane):
+                    return None
+                pane = fresh
+        host, root = whatsapp_root(pane)
+        if host != "web.whatsapp.com" or (
+            root.windowHandle, identity(root), urlsplit(root.value or "").path
+        ) != context_key:
+            return None
+        header = direct_header(pane)
+        if header is None:
+            return None
+        current_title, activity = whatsapp_header(header, ScanBudget(0.06, 100))
+        if current_title.casefold() != title.casefold():
+            return None
+        return activity if activity and activity[0] == "typing" else None
+    except (AttributeError, COMError, OSError, RuntimeError, ValueError):
+        return None
+
+
 def desktop_sample(anchor, *, background=False, latest_only=False, unread=None, unread_seen=(), include_outgoing=False):
     try:
         host, context_key, pane, locator = anchor
@@ -1015,7 +1061,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 17", "build: 1.0.1 whatsapp-message-direction"]
+    lines = ["Chat Media Access structure report 18", "build: 1.0.1 background-web-typing"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

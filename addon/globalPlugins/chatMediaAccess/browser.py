@@ -429,20 +429,24 @@ def node_activity(node):
     return activity
 
 
-def desktop_activity_event(obj, anchor):
+def desktop_activity_event(obj, anchor, title=""):
     try:
         pane = anchor[2]
         if not is_desktop(obj):
             return None
         activity = node_activity(obj)
-        if activity is None:
-            return None
         in_header = False
+        row = None
         for node in ancestors(obj):
             if attributes(node).get("tag") == "header":
                 in_header = True
             if same_node(node, pane):
                 return activity if in_header else None
+            if title and row is None and node.role == Role.TABLEROW:
+                row = node
+            if row is not None and node.role == Role.TABLE and label(node).casefold() == "chat list":
+                return chat_list_activity(label(row), title)
+
     except (AttributeError, COMError, OSError, RuntimeError, ValueError):
         pass
     return None
@@ -873,6 +877,27 @@ UNREAD_PREFIX = re.compile(r"^(?:view status\s+)?(\d+) unread messages?\s+(.+)$"
 CHAT_LIST_TIMESTAMP = re.compile(r"\b(?:[0-2]?\d:[0-5]\d|yesterday)\b", re.IGNORECASE)
 
 
+
+def chat_list_activity(preview, title):
+    """Read a transient status for the open chat from its chat-list label."""
+    preview = " ".join(preview.split())
+    preview = re.sub(r"^view status\s+", "", preview, flags=re.IGNORECASE)
+    unread = UNREAD_PREFIX.fullmatch(preview)
+    if unread:
+        preview = unread[2]
+    match = re.fullmatch(
+        r"(.+?)\s+(?:\d{1,2}:[0-5]\d(?:\s*[AP]M)?|yesterday)\s+(.+)",
+        preview, re.IGNORECASE,
+    )
+    if not match or match[1].casefold() != title.casefold():
+        return None
+    status = match[2]
+    # Ordinary message previews can say "typing". Status previews use dots
+    # and omit the sender/message delimiter used for text previews.
+    if ":" in status or not status.endswith(("…", "...")):
+        return None
+    return activity_from_text(status)
+
 def chat_list_unread(focus):
     preview = chat_list_preview(focus)
     if preview is None:
@@ -1102,7 +1127,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 24", "build: 1.0.4 desktop-live-pane"]
+    lines = ["Chat Media Access structure report 25", "build: 1.0.5 desktop-typing-preview"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

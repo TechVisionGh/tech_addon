@@ -260,7 +260,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if not self.menu_open and self.detecting():
                 desktop = self.desktop_anchor is not None and browser.is_desktop(obj)
                 if desktop:
-                    activity = browser.desktop_activity_event(obj, self.desktop_anchor)
+                    activity = browser.desktop_activity_event(
+                        obj, self.desktop_anchor, self.desktop_tracker.continuity,
+                    )
                     if activity is not None:
                         self.desktop_activity = (self.desktop_tracker.context, activity, monotonic())
                     if self.focus_kind != "desktop":

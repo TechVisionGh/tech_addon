@@ -490,6 +490,21 @@ class GridTests(unittest.TestCase):
                                      browser.ScanBudget(), True)
         self.assertTrue(result.incoming)
 
+    def test_desktop_chat_list_status_only_applies_to_open_chat(self):
+        composer, _, _ = grid_chat()
+        anchor = browser.desktop_anchor(composer)
+        cell = Node(Role.LISTITEM)
+        row = Node(Role.TABLEROW, "Ama Mensah 19:30 typing…", children=[cell])
+        Node(Role.TABLE, "Chat list", children=[row])
+        self.assertEqual(browser.desktop_activity_event(cell, anchor, "ama mensah"),
+                         ("typing", ""))
+        self.assertIsNone(browser.desktop_activity_event(cell, anchor, "other chat"))
+        self.assertEqual(browser.chat_list_activity(
+            "2 unread messages Family group 19:30 Kofi is typing…", "family group"),
+            ("typing", "Kofi"))
+        self.assertIsNone(browser.chat_list_activity(
+            "Family group 19:30 Kofi: typing…", "family group"))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

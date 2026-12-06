@@ -11,7 +11,7 @@ test_package = ModuleType("_chat_media_browser_test")
 test_package.__path__ = [str(plugins)]
 roles = (
     "BUTTON MENUBUTTON EDITABLETEXT TOOLBAR DOCUMENT STATICTEXT GRAPHIC LINK "
-    "HEADING ARTICLE SECTION LISTITEM TABLE TABLECELL"
+    "HEADING ARTICLE SECTION LISTITEM TABLE TABLECELL TABLEROW LANDMARK DIALOG"
 ).split()
 Role = SimpleNamespace(**{role: role for role in roles})
 State = SimpleNamespace(EDITABLE="editable")
@@ -21,7 +21,9 @@ with patch.dict(sys.modules, {
     "controlTypes": SimpleNamespace(Role=Role, State=State),
 }):
     browser = importlib.import_module(f"{test_package.__name__}.browser")
-    Tracker = importlib.import_module(f"{test_package.__name__}.tracker").Tracker
+    tracker_module = importlib.import_module(f"{test_package.__name__}.tracker")
+    Tracker, Message = tracker_module.Tracker, tracker_module.Message
+    formatting = importlib.import_module(f"{test_package.__name__}.formatting")
     media = importlib.import_module(f"{test_package.__name__}.media")
     vision = importlib.import_module(f"{test_package.__name__}.vision")
 
@@ -228,6 +230,17 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(zlib.decompress(png[41:41 + size]), bytes((0, 30, 20, 10)))
         with self.assertRaises(ValueError):
             vision.png_from_bgra(b"", 1, 1)
+
+    def test_foreground_sample_uses_the_pane_discovered_from_focus(self):
+        composer, _ = self.make_chat()
+        anchor = browser.desktop_anchor(composer)
+        expected = browser.desktop_sample(anchor)
+        self.assertTrue(expected[1])
+        lookup = unittest.mock.Mock(side_effect=AssertionError("foreground pane was already located"))
+        mocked_ia2 = SimpleNamespace(getNVDAObjectFromEvent=lookup)
+        with patch.dict(sys.modules, {"NVDAObjects.IAccessible": mocked_ia2}):
+            self.assertEqual(browser.desktop_sample(anchor), expected)
+        lookup.assert_not_called()
 
     def test_background_reacquires_live_pane_instead_of_cached_pane(self):
         composer, _ = self.make_chat()

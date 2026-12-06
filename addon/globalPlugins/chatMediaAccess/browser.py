@@ -518,7 +518,7 @@ def grid_scan(row, budget):
 
 
 def grid_message(node, key, budget, latest_only):
-    text, direction, controls, texts = grid_scan(node, budget.part(60, 0.02))
+    text, direction, controls, texts = grid_scan(node, budget.part(160, 0.08) if latest_only else budget.part(60, 0.02))
     value = USAGE_HINT.sub("", label(node) or text).strip(" ,.;")
     note = voice.details(value, controls, texts)
     media_kind, sender = exposed_media(value, controls, texts)
@@ -592,13 +592,14 @@ def whatsapp(main, budget, context_key, *, latest_only=False):
     if not pane_id:
         return None
     rows = []
-    text_budget = budget.part(360, 0.045)
+    text_budget = budget.part(700, 0.18) if latest_only else budget.part(360, 0.045)
     row_limit = 1 if latest_only else 8
     # One pass looks for every known row layout at once, so a layout that
     # is not in use cannot use up the time limit before the right one.
     candidates = []
     best = None
-    walker = budget.part(300, 0.06).walk(
+    row_budget = budget.part(800, 0.24) if latest_only else budget.part(300, 0.06)
+    walker = row_budget.walk(
         main, reverse=True, skip=skip_chrome, stop_at=lambda node: row_kind(node, desktop) is not None)
     for node in walker:
         kind = row_kind(node, desktop)
@@ -805,9 +806,12 @@ def latest_message(focus, anchor=None, *, remember=None):
         host, context_key, pane = active
         if remember is not None and host == "whatsapp.desktop":
             remember(anchor_for(active))
-        snapshot = whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=True)
+        snapshot = whatsapp(pane, ScanBudget(0.30, 1500), (host, *context_key), latest_only=True)
         if snapshot and snapshot[1]:
             return "ok", snapshot[1][-1]
+        preview = chat_list_preview(focus) if in_whatsapp else None
+        if preview is not None:
+            return "preview", preview
         return "unreadable", None
     except (AttributeError, COMError, RuntimeError, ValueError):
         return "unreadable", None
@@ -851,7 +855,8 @@ def desktop_sample(anchor, *, background=False, latest_only=False):
                 # Retain the existing IA2 pane when a fresh lookup is
                 # temporarily unavailable.
                 pass
-        return whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=latest_only)
+        budget = ScanBudget(0.30, 1500) if latest_only else refresh_budget()
+        return whatsapp(pane, budget, (host, *context_key), latest_only=latest_only)
     except (AttributeError, COMError, RuntimeError, ValueError):
         return None
 
@@ -918,7 +923,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 3", "build: 1.0.1 chat-list-preview"]
+    lines = ["Chat Media Access structure report 4", "build: 1.0.1 unreadable-pane-fallback"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

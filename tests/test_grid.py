@@ -91,6 +91,21 @@ class GridTests(unittest.TestCase):
         status, message = browser.latest_message(composer)
         self.assertEqual((status, message.media_kind), ("ok", "image"))
 
+    def test_unreadable_pane_falls_back_to_the_focused_chat_preview(self):
+        composer, rows, item = grid_chat()
+        rows.firstChild = rows.lastChild = None
+        self.assertEqual(browser.latest_message(composer)[0], "unreadable")
+        item.role = Role.TABLECELL
+        row = Node(Role.TABLEROW, "Ama Mensah 03:25 Latest preview", children=[item])
+        table = Node(Role.TABLE, "Chat list", children=[row])
+        _, document = browser.whatsapp_root(composer)
+        layout = document.firstChild
+        side = layout.firstChild
+        side.firstChild = side.lastChild = table
+        table.parent = side
+        status, message = browser.latest_message(item)
+        self.assertEqual((status, message.text), ("preview", "Ama Mensah 03:25 Latest preview"))
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

@@ -594,10 +594,15 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         else:
             ui.message(_("No transcript is available for the focused voice message."))
 
+    def remember_desktop_anchor(self, anchor):
+        self.last_desktop_anchor = anchor
+
     @script(description=_("Read the newest message in the open WhatsApp chat"),
             category=CATEGORY, gesture="kb:NVDA+f6")
     def script_lastChatMessage(self, gesture):
-        status, message = browser.latest_message(api.getFocusObject(), self.last_desktop_anchor)
+        status, message = browser.latest_message(
+            api.getFocusObject(), self.last_desktop_anchor, remember=self.remember_desktop_anchor,
+        )
         if message and (message.voice_note or message.media_kind):
             ui.message(formatting.media_announcement(message))
         elif message and message.text:

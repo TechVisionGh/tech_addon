@@ -650,26 +650,29 @@ def search_pane(starts, budget, *, max_depth=5):
     if not isinstance(starts, (list, tuple)):
         starts = [starts]
     queue = [(node, 0) for node in starts]
-    shallow = []
-    while queue and budget.available():
+    candidates = []
+    # Reserve part of the budget for checking structurally valid panes
+    # when the app does not expose an id or main landmark.
+    markers = budget.part(max(1, int(budget.nodes * 0.7)),
+                          max(0, (budget.end - monotonic()) * 0.7))
+    while queue and markers.available():
         node, depth = queue.pop(0)
-        budget.take()
+        markers.take()
         attrs = attributes(node)
-        # WhatsApp names the conversation pane "main".
         if attrs.get("id") == "main" or attrs.get("tag") == "main":
             return node
         if attrs.get("id") in CHAT_LIST_IDS or node.role == getattr(Role, "TABLE", None):
-            continue  # The chat list never holds the conversation.
-        if depth <= 3:
-            shallow.append(node)
+            continue
+        child = node.firstChild
+        if child is not None:
+            candidates.append(node)
         if depth < max_depth:
-            child = node.firstChild
             for _ in range(30):
-                if child is None:
+                if child is None or not markers.available():
                     break
                 queue.append((child, depth + 1))
                 child = child.next
-    for node in shallow:
+    for node in candidates:
         if not budget.available():
             break
         budget.take()
@@ -736,7 +739,7 @@ def anchor_message(anchor):
     return None
 
 
-def latest_message(focus, anchor=None):
+def latest_message(focus, anchor=None, *, remember=None):
     """Return (status, message). status: ok, no_whatsapp, no_chat or unreadable.
 
     Pressed on request, so the search may take longer than automatic checks.
@@ -745,9 +748,12 @@ def latest_message(focus, anchor=None):
         active = context(focus)
         if active is not None and not active[0].startswith("whatsapp."):
             active = None
-        in_whatsapp = whatsapp_root(focus)[1] is not None
-        if active is None and anchor is not None and (
-                not in_whatsapp or getattr(anchor[2], "windowHandle", None) == getattr(focus, "windowHandle", None)):
+        host, root = whatsapp_root(focus)
+        in_whatsapp = root is not None
+        same_document = (in_whatsapp and host == "whatsapp.desktop"
+                         and anchor is not None
+                         and (root.windowHandle, identity(root)) == anchor[1])
+        if active is None and anchor is not None and (not in_whatsapp or same_document):
             # The chat used last, found while focus was in it, is the fastest
             # and most reliable route from the chat list or another app.
             message = anchor_message(anchor)
@@ -758,6 +764,8 @@ def latest_message(focus, anchor=None):
         if active is None:
             return ("no_chat" if in_whatsapp else "no_whatsapp"), None
         host, context_key, pane = active
+        if remember is not None and host == "whatsapp.desktop":
+            remember(anchor_for(active))
         snapshot = whatsapp(pane, refresh_budget(), (host, *context_key), latest_only=True)
         if snapshot and snapshot[1]:
             return "ok", snapshot[1][-1]
@@ -770,17 +778,21 @@ def latest_whatsapp_message(focus):
     return latest_message(focus)[1]
 
 
+def anchor_for(active):
+    pane = active[2]
+    handle = getattr(pane, "event_windowHandle", None) or pane.windowHandle
+    object_id = getattr(pane, "event_objectID", None)
+    child_id = getattr(pane, "event_childID", None) or identity(pane)
+    return (*active, (handle, -4 if object_id is None else object_id, child_id))
+
+
 def desktop_anchor(focus, *, search=False):
     try:
         active = context(focus)
         if active is None and search:
             active = find_conversation(focus)
         if active and active[0] == "whatsapp.desktop":
-            pane = active[2]
-            handle = getattr(pane, "event_windowHandle", None) or pane.windowHandle
-            object_id = getattr(pane, "event_objectID", None)
-            child_id = getattr(pane, "event_childID", None) or identity(pane)
-            return (*active, (handle, -4 if object_id is None else object_id, child_id))
+            return anchor_for(active)
     except (AttributeError, COMError, RuntimeError, ValueError):
         pass
     return None

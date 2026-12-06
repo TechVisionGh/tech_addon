@@ -120,10 +120,31 @@ class SlowComputerTests(unittest.TestCase):
 
     def test_last_chat_is_used_from_chat_list(self):
         focus = fifth_report_layout()
-        pane = browser.find_conversation(focus)[2]
-        anchor = ("whatsapp.desktop", (1, 1), pane, (1, -4, None))
+        active = browser.find_conversation(focus)
+        pane = active[2]
+        anchor = browser.anchor_for(active)
         live = __import__("types").SimpleNamespace(getNVDAObjectFromEvent=lambda *locator: pane)
         with unittest.mock.patch.object(browser, "find_conversation", side_effect=AssertionError), \
                 unittest.mock.patch.dict(sys.modules, {"NVDAObjects.IAccessible": live}):
             status, message = browser.latest_message(focus, anchor)
         self.assertEqual(message.text, "Kofi Good morning all 06:40")
+
+    def test_manual_read_remembers_pane_without_an_automatic_sample(self):
+        focus = fifth_report_layout()
+        saved = []
+        status, message = browser.latest_message(focus, remember=saved.append)
+        self.assertEqual((status, message.text), ("ok", "Kofi Good morning all 06:40"))
+        self.assertEqual(len(saved), 1)
+        _, root = browser.whatsapp_root(focus)
+        self.assertEqual(saved[0][1], (root.windowHandle, browser.identity(root)))
+
+    def test_nested_pane_without_main_marker_is_found(self):
+        pane = Node(children=[
+            Node(Role.LANDMARK, attrs={"tag": "header"}),
+            Node(Role.LANDMARK, attrs={"tag": "footer"}),
+        ])
+        root = pane
+        for _ in range(5):
+            root = Node(children=[root])
+        found = browser.search_pane(Fresh(root), browser.ScanBudget(0.09, 40))
+        self.assertTrue(browser.same_node(found, Fresh(pane)))

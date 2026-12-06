@@ -1,6 +1,7 @@
 """Find explicit WhatsApp media and capture only visible artwork."""
 
 import ctypes
+from itertools import islice
 from ctypes import wintypes
 from dataclasses import dataclass
 import re
@@ -21,9 +22,10 @@ class Target:
     obj: object | None
     kind: str
     description: str = ""
+    preview: bool = False
 
 
-def target_in(container, budget, *, picker=False):
+def target_in(container, budget, *, picker=False, preview=False):
     # Keep captures away from the text around the media. Require a
     # unique graphic after excluding obvious profile pictures and icons.
     row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
@@ -83,9 +85,37 @@ def target_in(container, budget, *, picker=False):
     )
     if not kind and browser.marked_desktop_row(container):
         return None
-    if not kind and not browser.same_node(container, node) and not picker:
+    if not kind and not browser.same_node(container, node) and not (picker or preview):
         return None
-    return Target(node, kind or ("sticker" if picker else "image"), description)
+    return Target(node, kind or ("sticker" if picker else "image"), description, preview)
+
+
+VIEWER_LABEL = re.compile(r"\b(?:media viewer|photo viewer|image viewer|photo preview|image preview)\b", re.IGNORECASE)
+VIEWER_TOOLS = re.compile(r"^(?:zoom(?: in| out)?|download|next (?:image|photo)|previous (?:image|photo))$", re.IGNORECASE)
+
+
+def viewer_target(chain, budget):
+    for dialog in chain:
+        if dialog.role != getattr(Role, "DIALOG", None) and browser.attributes(dialog).get("xml-roles") != "dialog":
+            continue
+        name = browser.label(dialog)
+        if RESTRICTED.search(name):
+            return Target(None, "image", preview=True)
+        explicit = bool(VIEWER_LABEL.search(name))
+        controls = []
+        for node in budget.part(45, 0.05).walk(dialog):
+            name = browser.label(node)
+            if RESTRICTED.search(name):
+                return Target(None, "image", preview=True)
+            if node.role == Role.BUTTON:
+                controls.append(name)
+        if explicit or (any(name.casefold() == "close" for name in controls)
+                        and any(VIEWER_TOOLS.fullmatch(name) for name in controls)):
+            target = target_in(dialog, budget, preview=True)
+            if target and target.obj is not None:
+                return Target(target.obj, target.kind, target.description, preview=True)
+            return Target(None, "image", preview=True)
+    return None
 
 
 def selection(focus, *, latest=False):
@@ -93,14 +123,20 @@ def selection(focus, *, latest=False):
         active = browser.context(focus)
         if active is not None and not active[0].startswith("whatsapp."):
             active = None
-        if active is None and latest:
-            # The chat list can have focus while a chat is open beside it.
-            active = browser.find_conversation(focus)
         if browser.whatsapp_root(focus)[1] is None:
             # Only WhatsApp Desktop or web.whatsapp.com, never other sites.
             return None
         # On request only, but still bounded so NVDA never freezes.
         budget = browser.ScanBudget(0.25, 800)
+        chain = list(islice(browser.ancestors(focus), 16))
+        if any(RESTRICTED.search(browser.label(node)) for node in chain[:6]):
+            return None
+        preview = viewer_target(chain, budget)
+        if preview is not None:
+            return preview
+        if active is None and latest:
+            # The chat list can have focus while a chat is open beside it.
+            active = browser.find_conversation(focus)
         if latest and active:
             pane = active[2]
             for node in budget.walk(pane, reverse=True):
@@ -109,11 +145,7 @@ def selection(focus, *, latest=False):
                     if target is not None:
                         return target
             return None
-        from itertools import islice
-
-        chain = list(islice(browser.ancestors(focus), 6))
-        if any(RESTRICTED.search(browser.label(node)) for node in chain):
-            return None
+        chain = chain[:6]
         if focus.role == Role.SECTION and len(chain) > 1:
             # Some WhatsApp accessibility overlays are siblings of the
             # conversation pane. Inspect just the focused section for a

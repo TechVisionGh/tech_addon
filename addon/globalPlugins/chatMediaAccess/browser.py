@@ -993,7 +993,7 @@ def report_tree(root, budget, lines, *, max_depth=12):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 10", "build: 1.0.1 focused-media-panel"]
+    lines = ["Chat Media Access structure report 11", "build: 1.0.1 media-viewer"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

@@ -233,6 +233,27 @@ class GridTests(unittest.TestCase):
         self.assertTrue(browser.same_node(target.obj, button))
         self.assertIn("focused subtree:", browser.structure_report(focus))
 
+    def test_viewer_selects_unnamed_graphic_when_focus_is_on_toolbar(self):
+        from types import SimpleNamespace
+        from test_browser import media
+
+        close = Node(Role.BUTTON, "Close")
+        image = Node(Role.GRAPHIC)
+        image.location = SimpleNamespace(width=460, height=350)
+        dialog = Node(attrs={"xml-roles": "dialog"}, children=[
+            Node(children=[close, Node(Role.BUTTON, "Zoom in")]),
+            Node(children=[image]),
+        ])
+        Node(Role.DOCUMENT, children=[dialog])
+        for latest in (False, True):
+            target = media.selection(close, latest=latest)
+            self.assertTrue(target.preview)
+            self.assertTrue(browser.same_node(target.obj, image))
+        image.location = None
+        target = media.selection(close, latest=True)
+        self.assertTrue(target.preview)
+        self.assertIsNone(target.obj)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

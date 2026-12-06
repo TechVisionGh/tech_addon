@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tech Vision GH Chat Media Access 1.0.0 user guide</title></head>
+<body>
+<main>
+<h1>Tech Vision GH Chat Media Access 1.0.0 user guide</h1>
+<p>Chat Media Access by Tech Vision GH brings chat activity and media commands to NVDA. The first public release targets NVDA 2026.3.2, the version used in Windows testing.</p>
+<h2>Install</h2>
+<ol>
+<li>Download the .nvda-addon file. Open it from File Explorer or use Install from external source in NVDA's Add-on Store.</li>
+<li>Confirm installation and restart NVDA. If NVDA reports a compatibility problem, include the exact message and your NVDA version in your support request.</li>
+<li>Open an existing conversation with a few messages. Tab to the message editor and wait a second for the add-on to recognize the conversation.</li>
+<li>Open the command menu and choose Check connection and message detection. The status should say that the composer and message list were recognized. Report the exact status if it differs.</li>
+</ol>
+<h2>Try WhatsApp Desktop or Web</h2>
+<ol>
+<li>Open WhatsApp Desktop, or web.whatsapp.com in Chrome or Edge. Ask a friend to send two distinct messages while you type an unsent reply.</li>
+<li>Keep typing. Expected result is that each new message is spoken once and the draft and caret stay in the editor. Sender names depend on the accessibility information present in the message.</li>
+<li>Try two identical messages sent separately, then switch chats during a burst. Old history and pending speech from the previous chat should stay quiet.</li>
+<li>Repeat the test while replying to a specific message. Check that the reply target stays in place. Then stop typing, focus an existing message in the open Desktop conversation, and ask for another incoming message.</li>
+</ol>
+<h2>Try ChatGPT</h2>
+<ol>
+<li>Use an existing conversation at chatgpt.com. Ask for a multi-sentence reply and return to the composer immediately after sending.</li>
+<li>Type an unsent follow-up as the reply is generated. The default mode aims to read the new reply once after completion and a short typing pause.</li>
+<li>In NVDA Settings, under Tech Vision GH Chat Media Access, enable reading sentences while generating and repeat. Check for repeated or missing text. This option depends on the browser exposing the generation control.</li>
+</ol>
+<h2>Gestures and settings</h2>
+<ul>
+<li>NVDA+F6 reads the newest message in the open WhatsApp chat.</li>
+<li>NVDA+F8 opens the command menu. Choose with the arrow keys and press Enter. Escape closes the menu.</li>
+<li>The menu starts with Detection, Typing announcements, Recording announcements, and Background WhatsApp, with their current On, Off, or Paused state. Press Enter on an option to change it.</li>
+<li>Other commands are available from the menu. You can change the default shortcuts in NVDA Preferences, Input Gestures, Tech Vision GH Chat Media Access.</li>
+<li>In NVDA Settings, open Tech Vision GH Chat Media Access for speech, typing, recording, background, and local vision preferences.</li>
+</ul>
+<h2>Typing announcements</h2>
+<p>If the open WhatsApp conversation exposes an English typing indicator, NVDA announces it automatically. The add-on uses a sender name when the indicator gives one. You can turn this off in Tech Vision GH Chat Media Access settings.</p>
+<h2>Recording, media, and background announcements</h2>
+<p>When WhatsApp exposes a recording indicator, NVDA announces who is recording, or says someone is recording if the indicator does not provide a name. Recognized sticker, image, video, and GIF messages are announced by type.</p>
+<p>Leave a WhatsApp Desktop conversation open and switch to Chrome or another app. If the background WhatsApp window keeps exposing its accessibility data, NVDA reads new messages and activity from that same conversation. Background announcements start with “WhatsApp.” Turn them off under Tech Vision GH Chat Media Access in NVDA settings, or choose Pause or resume announcements from the command menu.</p>
+<h2>Describe photos, stickers, and GIFs</h2>
+<ol>
+<li>Focus a media message or the graphic in its preview. Open the command menu and choose Describe the focused media. For a sticker picker item, highlight the sticker before opening the command menu.</li>
+<li>From the chat, choose Describe the latest visible media from the command menu.</li>
+<li>NVDA opens the description in a readable window. Animated media are analyzed as a single visible frame. The shortcut does not activate the item or send a sticker.</li>
+</ol>
+<p>For unlabeled artwork, install Ollama for Windows, run <code>ollama pull gemma3:4b</code> in a terminal, and keep Ollama running. Enable the local vision option in NVDA Settings under Tech Vision GH Chat Media Access. Captures are made on request from the visible graphic and sent only to the local Ollama service. The model is a separate download. View-once media are excluded when identified by their accessible labels.</p>
+<h2>Voice messages</h2>
+<p>An incoming voice note is announced with the sender and duration when WhatsApp exposes them. To read an already visible WhatsApp transcript, focus the voice message and choose Read the focused voice note transcript from the command menu. This reads transcript text supplied by WhatsApp. The add-on does not generate transcripts, play the voice note, or send audio to a service.</p>
+<h2>Support</h2>
+<p>Report issues to <a href="https://github.com/TechVisionGh/tech_addon/issues">Tech Vision GH on GitHub</a>.</p>
+<p>Include your NVDA version, Windows version, browser and version, the keys you pressed, and the exact spoken status. Say whether character or word echo was interrupted, whether the caret or reply target moved, and whether any messages repeated. Use dummy text in your report.</p>
+<h2>Privacy and scope</h2>
+<p>The add-on uses locally exposed accessibility information from the active browser composer or the open WhatsApp Desktop conversation, including in the background when enabled. It keeps up to 30 recent announcements in memory for the active composer. It clears them on a recognized conversation change, when leaving the supported composer, or when NVDA unloads the add-on. Settings store your speech preferences. Automatic announcements make no network requests. Optional, manually requested vision uses only the local Ollama service and creates no message or image files.</p>
+<p>Automatic artwork descriptions, animated motion descriptions, and additional sticker picker navigation are later stages. Disable or remove the add-on through NVDA's Add-on Store and restart NVDA if you want to stop using it.</p>
+</main>
+</body>
+</html>

@@ -1,0 +1,129 @@
+"""Find explicit WhatsApp media and capture only a visible graphic."""
+
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass
+import re
+
+from comtypes import COMError
+from controlTypes import Role, State
+
+from . import browser
+
+
+GENERIC = {"photo", "image", "picture", "sticker", "gif", "video", "graphic",
+           "open image", "open photo", "open sticker", "view photo"}
+RESTRICTED = re.compile(r"\b(?:view once|one[- ]time view|open once)\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Target:
+    obj: object
+    kind: str
+    description: str = ""
+
+
+def target_in(container, budget, *, picker=False):
+    # Keep captures away from the text around the media. Require a
+    # unique graphic after excluding obvious profile pictures and icons.
+    if RESTRICTED.search(browser.label(container)):
+        return None
+    candidates = []
+    for node in budget.walk(container):
+        name = browser.label(node)
+        if RESTRICTED.search(name):
+            return None
+        attrs = browser.attributes(node)
+        if node.role != Role.GRAPHIC and attrs.get("tag") != "img":
+            continue
+        hint = " ".join((name, attrs.get("class", ""), attrs.get("id", ""))).lower()
+        if any(word in hint for word in ("profile picture", "avatar", "emoji")):
+            continue
+        location = node.location
+        if not location or location.width < 40 or location.height < 40:
+            continue
+        description = name if name.lower() not in GENERIC else ""
+        candidates.append((node, description))
+    if len(candidates) != 1:
+        return None
+    node, description = candidates[0]
+    # The capture requires positive identification as chat artwork.
+    row_label = browser.USAGE_HINT.sub("", browser.label(container)).strip(" ,.;")
+    kind, _ = browser.exposed_media(row_label, [browser.label(node)], [])
+    if not kind and browser.marked_desktop_row(container):
+        return None
+    if not kind and container is not node and not picker:
+        return None
+    return Target(node, kind or ("sticker" if picker else "image"), description)
+
+
+def selection(focus, *, latest=False):
+    try:
+        if not browser.is_desktop(focus):
+            active = browser.context(focus)
+            if not active or active[0] != "web.whatsapp.com":
+                return None
+        else:
+            active = browser.context(focus)
+        budget = browser.ScanBudget()
+        if latest and active:
+            pane = active[2]
+            for node in budget.walk(pane, reverse=True):
+                if browser.marked_desktop_row(node) or browser.whatsapp_direction(browser.attributes(node)) is not None:
+                    target = target_in(node, browser.ScanBudget())
+                    if target is not None:
+                        return target
+            return None
+        for index, node in enumerate(browser.ancestors(focus)):
+            if index >= 6:
+                break
+            if RESTRICTED.search(browser.label(node)):
+                return None
+            if browser.marked_desktop_row(node) or browser.whatsapp_direction(browser.attributes(node)) is not None:
+                return target_in(node, budget)
+            if index < 3 and re.search(r"\bsticker\b", browser.label(node), re.IGNORECASE):
+                target = target_in(node, budget, picker=True)
+                if target is not None:
+                    return target
+        # A graphic itself can be focused in the picker or photo preview.
+        if focus.role == Role.GRAPHIC:
+            return target_in(focus, budget)
+    except (AttributeError, COMError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def capture(target, foreground):
+    from screenBitmap import ScreenBitmap
+
+    obj = target.obj
+    bounds = obj.location
+    window = foreground.location
+    if (not bounds or not window or State.INVISIBLE in obj.states or State.OFFSCREEN in obj.states
+            or bounds.left < window.left or bounds.top < window.top
+            or bounds.right > window.right or bounds.bottom > window.bottom
+            or not 40 <= bounds.width <= 3840 or not 40 <= bounds.height <= 2160):
+        raise ValueError("Media region is not fully visible")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+    user32.WindowFromPoint.restype = wintypes.HWND
+    root = user32.GetAncestor(foreground.windowHandle, 2)
+    if not root or root != user32.GetForegroundWindow() or root != user32.GetAncestor(obj.windowHandle, 2):
+        raise ValueError("Media window is not in the foreground")
+    points = ((bounds.left + 2, bounds.top + 2), (bounds.right - 3, bounds.top + 2),
+              (bounds.left + 2, bounds.bottom - 3), (bounds.right - 3, bounds.bottom - 3),
+              ((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2))
+    for point in points:
+        owner = user32.WindowFromPoint(wintypes.POINT(*point))
+        if not owner or user32.GetAncestor(owner, 2) != root:
+            raise ValueError("Media region is obscured")
+    scale = min(1.0, 768 / max(bounds.width, bounds.height))
+    width, height = max(1, int(bounds.width * scale)), max(1, int(bounds.height * scale))
+    bitmap = ScreenBitmap(width, height)
+    pixels = bitmap.captureImage(bounds.left, bounds.top, bounds.width, bounds.height)
+    if root != user32.GetForegroundWindow():
+        raise ValueError("Media window changed during capture")
+    return bytes(pixels), width, height

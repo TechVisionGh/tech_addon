@@ -1,0 +1,507 @@
+"""Read accessibility objects in the focused Chromium conversation."""
+
+import re
+from time import monotonic
+from urllib.parse import urlsplit
+
+from comtypes import COMError
+from controlTypes import Role, State
+
+from .tracker import Message
+from . import voice
+
+
+BROWSERS = {"chrome", "msedge"}
+DESKTOP_APPS = {"whatsapp.root", "whatsapp", "whatsappdesktop"}
+HOSTS = {"chatgpt.com", "web.whatsapp.com"}
+IGNORED_TEXT = {Role.BUTTON, Role.MENUBUTTON, Role.EDITABLETEXT, Role.TOOLBAR}
+CHATGPT_HEADINGS = {"chatgpt said", "chatgpt said:", "you said", "you said:"}
+
+
+def attributes(obj):
+    return getattr(obj, "IA2Attributes", {}) or {}
+
+
+def identity(obj):
+    return getattr(getattr(obj, "IAccessibleObject", None), "uniqueID", None)
+
+
+def siblings(obj, *, reverse=False):
+    for _ in range(40):
+        if obj is None:
+            break
+        yield obj
+        obj = obj.previous if reverse else obj.next
+
+
+def ancestors(obj):
+    for _ in range(24):
+        if obj is None:
+            break
+        yield obj
+        obj = obj.parent
+
+
+def app_name(obj):
+    module = getattr(obj, "appModule", None)
+    return (getattr(module, "appName", "") or "").lower()
+
+
+def is_desktop(focus):
+    if app_name(focus) in DESKTOP_APPS:
+        return True
+    # Embedded WebView objects can be attributed to the renderer.
+    if app_name(focus) == "msedgewebview2":
+        return any(app_name(node) in DESKTOP_APPS for node in ancestors(focus))
+    return False
+
+
+def context(focus):
+    desktop = is_desktop(focus)
+    if not desktop and app_name(focus) not in BROWSERS:
+        return None
+    document = None
+    main = None
+    composer = False
+    compose_pane = None
+    message_pane = None
+    inside_message = False
+    for node in ancestors(focus):
+        attrs = attributes(node)
+        if node.role == Role.DOCUMENT:
+            document = node
+            break
+        if (attrs.get("id") == "prompt-textarea"
+                or (node.role == Role.EDITABLETEXT and State.EDITABLE in node.states)):
+            composer = True
+        if desktop and compose_pane is None and attrs.get("tag") == "footer":
+            compose_pane = node.parent
+        if desktop and main is None and message_pane is None:
+            inside_message = inside_message or marked_desktop_row(node)
+            if inside_message and direct_header(node) is not None:
+                message_pane = node
+        if main is None and (
+            attrs.get("id") == "main" or attrs.get("tag") == "main"
+            or getattr(node, "landmark", None) == "main"
+        ):
+            main = node
+    if document is None and desktop:
+        document = getattr(getattr(focus, "treeInterceptor", None), "rootNVDAObject", None)
+    if document is None or not identity(document):
+        return None
+    if desktop:
+        pane = main or compose_pane or message_pane
+        if pane is None:
+            return None
+        return "whatsapp.desktop", (document.windowHandle, identity(document)), pane
+    if main is None or not composer:
+        return None
+    url = urlsplit(document.value or "")
+    if url.scheme != "https" or url.hostname not in HOSTS or not identity(document):
+        return None
+    return url.hostname, (document.windowHandle, identity(document), url.path), main
+
+
+class ScanBudget:
+    def __init__(self):
+        self.end = monotonic() + 0.085
+        self.nodes = 300
+
+    def available(self):
+        return self.nodes > 0 and monotonic() < self.end
+
+    def walk(self, root, *, reverse=False, skip=lambda node: False,
+             stop_at=lambda node: False):
+        stack = [(root, 0)]
+        while stack and self.available():
+            node, depth = stack.pop()
+            if node is None:
+                continue
+            self.nodes -= 1
+            if depth:
+                stack.append((node.previous if reverse else node.next, depth))
+            if skip(node):
+                continue
+            yield node
+            if depth < 18 and not stop_at(node):
+                child = node.lastChild if reverse else node.firstChild
+                stack.append((child, depth + 1))
+
+
+def label(node):
+    return (node.name or "").strip()
+
+
+def text_from(root, budget, *, omit_headings=False):
+    lines = []
+    length = 0
+    for node in budget.walk(root, skip=lambda n: n.role in IGNORED_TEXT):
+        if node.firstChild:
+            continue
+        if node.role not in {Role.STATICTEXT, Role.GRAPHIC, Role.LINK, Role.HEADING}:
+            continue
+        value = label(node)
+        if not value or omit_headings and value.casefold() in CHATGPT_HEADINGS:
+            continue
+        lines.append(value)
+        length += len(value)
+        if length >= 6000:
+            break
+    return " ".join(lines)[:6000]
+
+
+def chatgpt(main, budget, context_key):
+    rows = []
+    generating = False
+    def is_turn(node):
+        return attributes(node).get("tag") == "article" or node.role == Role.ARTICLE
+
+    for node in budget.walk(main, reverse=True, stop_at=is_turn):
+        attrs = attributes(node)
+        if node.role == Role.BUTTON and (
+            attrs.get("id") == "stop-button"
+            or label(node).casefold() in {"stop generating", "stop streaming"}
+        ):
+            generating = True
+        if not is_turn(node):
+            continue
+        key = attrs.get("id") or identity(node)
+        if not key:
+            continue
+        # Inspect the turn heading before reading its content. If the
+        # author cannot be established, keep the turn only as an anchor.
+        heading = ""
+        for index, child in enumerate(budget.walk(node)):
+            if child.role == Role.HEADING:
+                heading = label(child).casefold()
+                break
+            if index >= 18:
+                break
+        incoming = heading in {"chatgpt said", "chatgpt said:"}
+        content = text_from(node, budget, omit_headings=True) if incoming and not rows else ""
+        rows.append(Message(str(key), content, incoming))
+        if len(rows) >= 8:
+            break
+    return context_key, list(reversed(rows)), generating
+
+
+def whatsapp_direction(attrs):
+    classes = attrs.get("class", "").split()
+    data_id = attrs.get("data-id", "")
+    if "message-out" in classes or data_id.startswith("true_"):
+        return False
+    if "message-in" in classes or data_id.startswith("false_"):
+        return True
+    return None
+
+
+USAGE_HINT = re.compile(r"\bfor more options\b.*$", re.IGNORECASE)
+OUTGOING_LABEL = re.compile(r"^(?:you\s*[:,]|(?:message )?sent by you\b)", re.IGNORECASE)
+MESSAGE_TIME = re.compile(r"\b[0-2]?\d:[0-5]\d\b")
+
+
+def desktop_message_label(node):
+    if node.role not in {Role.SECTION, Role.LISTITEM}:
+        return ""
+    return label(node)
+
+
+def marked_desktop_row(node):
+    return (
+        node.role in {Role.SECTION, Role.LISTITEM}
+        and "focusable-list-item" in attributes(node).get("class", "").split()
+    )
+
+
+def desktop_row(node, value):
+    if not value:
+        return False
+    if marked_desktop_row(node) and MESSAGE_TIME.search(value):
+        return True
+    if USAGE_HINT.search(value):
+        return True
+    for index, parent in enumerate(ancestors(node.parent)):
+        if index >= 4:
+            break
+        attrs = attributes(parent)
+        if parent.role in {Role.TABLE, Role.TABLECELL}:
+            return False
+        if attrs.get("xml-roles") == "log" or attrs.get("role") == "log":
+            return True
+    if not MESSAGE_TIME.search(value):
+        return False
+    return any(MESSAGE_TIME.search(desktop_message_label(sibling))
+               for sibling in (node.previous, node.next) if sibling is not None)
+
+
+def voice_labels(row, budget):
+    controls = []
+    text = []
+    for node in budget.walk(row):
+        if node is row:
+            continue
+        if node.role == Role.BUTTON:
+            controls.append(label(node))
+        elif node.role in {Role.STATICTEXT, Role.GRAPHIC}:
+            text.append(label(node))
+    return controls, text
+
+
+def voice_transcript(focus):
+    try:
+        active = context(focus)
+        if active is None or not active[0].startswith("whatsapp."):
+            return ""
+        for node in ancestors(focus):
+            if node == active[2]:
+                break
+            if marked_desktop_row(node) or whatsapp_direction(attributes(node)) is not None:
+                controls, text = voice_labels(node, ScanBudget())
+                value = USAGE_HINT.sub("", label(node)).strip()
+                if voice.details(value, controls, text) is not None:
+                    return voice.exposed_transcript(text)
+    except (AttributeError, COMError, RuntimeError, ValueError):
+        pass
+    return ""
+
+
+def direct_header(pane):
+    return next((node for node in siblings(pane.firstChild)
+                 if attributes(node).get("tag") == "header"), None)
+
+
+ACTIVITY_STATUS = re.compile(
+    r"^(?:(?P<sender>[^\r\n]+?)\s+(?:is\s+)?)?"
+    r"(?P<activity>typing|recording(?: (?:audio|(?:a )?voice (?:message|note)))?)[ .…]*$",
+    re.IGNORECASE,
+)
+MEDIA_KIND = {"sticker": "sticker", "photo": "image", "image": "image",
+              "picture": "image", "video": "video", "gif": "gif"}
+MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|picture|video|gif)"
+                         r"[ ,.:]+[0-2]?\d:[0-5]\d(?:\s*[AP]M)?$", re.IGNORECASE)
+
+
+def exposed_media(value, controls, text):
+    match = MEDIA_LABEL.fullmatch(value)
+    if match:
+        return MEDIA_KIND[match["kind"].lower()], (match["sender"] or "").strip(" ,:")
+    for item in (*controls, *text):
+        kind = MEDIA_KIND.get(item.lower().removeprefix("open ").strip(" ."))
+        if kind:
+            timestamp = MESSAGE_TIME.search(value)
+            sender = value[:timestamp.start()].strip(" ,:") if timestamp else ""
+            return kind, sender
+    return "", ""
+
+
+def activity_from_text(value):
+    # Some WebView builds combine the participant name and live status
+    # with a comma or a line break, and others expose the status alone.
+    candidate = " ".join(value.split())
+    match = ACTIVITY_STATUS.fullmatch(candidate)
+    if not match:
+        return None
+    sender = (match["sender"] or "").strip(" ,:–-")
+    kind = "typing" if match["activity"].lower() == "typing" else "recording"
+    return kind, sender
+
+
+def node_activity(node):
+    name = label(node)
+    attrs = attributes(node)
+    sources = [name, getattr(node, "value", "") or "",
+               getattr(node, "description", "") or ""]
+    if attrs.get("live") or attrs.get("container-live") or attrs.get("xml-roles") == "status":
+        text = getattr(node, "IAccessibleTextObject", None)
+        if text is not None and 0 < text.nCharacters <= 160:
+            sources.append(text.text(0, text.nCharacters) or "")
+    activity = None
+    for value in sources:
+        status = activity_from_text(value)
+        if status and (activity is None or status[1]):
+            activity = status
+    return activity
+
+
+def desktop_activity_event(obj, anchor):
+    try:
+        pane = anchor[2]
+        if app_name(obj) not in DESKTOP_APPS or obj.windowHandle != pane.windowHandle:
+            return None
+        activity = node_activity(obj)
+        if activity is None:
+            return None
+        in_header = False
+        for node in ancestors(obj):
+            if attributes(node).get("tag") == "header":
+                in_header = True
+            if identity(node) == identity(pane):
+                return activity if in_header else None
+    except (AttributeError, COMError, OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def whatsapp_header(header, budget):
+    title = ""
+    activity = None
+    for node in budget.walk(header):
+        name = label(node)
+        status = node_activity(node)
+        if status and (activity is None or status[1]):
+            activity = status
+        if (not title and node is not header and node.role in {Role.STATICTEXT, Role.HEADING}
+                and name and not activity_from_text(name)
+                and name.casefold() != "online" and not name.casefold().startswith("last seen")):
+            title = name
+    if not title:
+        value = label(header)
+        if value and not activity_from_text(value):
+            title = value
+    return title, activity
+
+
+def whatsapp(main, budget, context_key, *, latest_only=False):
+    desktop = context_key[0] == "whatsapp.desktop"
+    header = direct_header(main)
+    if header is None and desktop:
+        for node in budget.walk(main, stop_at=lambda item: whatsapp_direction(attributes(item)) is not None):
+            if attributes(node).get("tag") == "header":
+                header = node
+                break
+    if header is None:
+        return None
+    title, activity = whatsapp_header(header, ScanBudget())
+    pane_id = identity(main)
+    if not title or not pane_id:
+        return None
+    rows = []
+
+    def skip_chrome(node):
+        return attributes(node).get("tag") in {"header", "footer"}
+
+    def is_standard_row(node):
+        return whatsapp_direction(attributes(node)) is not None
+
+    # Prefer the exact accessible row marker on Desktop. It exposes
+    # the full spoken label and avoids collecting nested duplicate rows.
+    def is_marked_row(node):
+        value = desktop_message_label(node)
+        return marked_desktop_row(node) and bool(MESSAGE_TIME.search(value) or voice.VOICE.search(value))
+
+    row_matchers = (
+        (is_marked_row, is_standard_row, lambda node: desktop_row(node, desktop_message_label(node)))
+        if desktop else (is_standard_row,)
+    )
+    text_budget = ScanBudget()
+    row_limit = 1 if latest_only else 10
+    for is_row in row_matchers:
+        for node in ScanBudget().walk(main, reverse=True, skip=skip_chrome, stop_at=is_row):
+            if not is_row(node):
+                continue
+            attrs = attributes(node)
+            direction = whatsapp_direction(attrs)
+            value = desktop_message_label(node) if desktop else ""
+            if direction is None and not value:
+                continue
+            key = attrs.get("data-id") or attrs.get("id") or identity(node)
+            if not key:
+                continue
+            if desktop and direction is None:
+                # Direction can be on the row wrapper instead of the
+                # focusable object inside it.
+                for index, parent in enumerate(ancestors(node.parent)):
+                    if index >= 3 or parent == main:
+                        break
+                    direction = whatsapp_direction(attributes(parent))
+                    if direction is not None:
+                        break
+            incoming = direction if direction is not None else not OUTGOING_LABEL.match(value)
+            body = ""
+            if incoming or latest_only:
+                value = USAGE_HINT.sub("", value).strip(" ,.;")
+                controls, text = voice_labels(node, text_budget)
+                note = voice.details(value, controls, text)
+                if note is not None:
+                    sender, seconds = note
+                    rows.append(Message(str(key), incoming=bool(incoming), voice_note=True,
+                                        sender=sender, duration_seconds=seconds))
+                    if len(rows) >= row_limit:
+                        break
+                    continue
+                kind, sender = exposed_media(value, controls, text)
+                body = (value or text_from(node, text_budget))[:6000]
+                if kind:
+                    rows.append(Message(str(key), body, bool(incoming), sender=sender, media_kind=kind))
+                    if len(rows) >= row_limit:
+                        break
+                    continue
+            rows.append(Message(str(key), body, bool(incoming)))
+            if len(rows) >= row_limit:
+                break
+        if rows:
+            break
+    return (*context_key, pane_id, title), list(reversed(rows)), activity
+
+
+def latest_whatsapp_message(focus):
+    try:
+        active = context(focus)
+        if active is None or not active[0].startswith("whatsapp."):
+            return None
+        host, context_key, pane = active
+        snapshot = whatsapp(pane, ScanBudget(), (host, *context_key), latest_only=True)
+        if snapshot and snapshot[1]:
+            return snapshot[1][-1]
+    except (AttributeError, COMError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def desktop_anchor(focus):
+    try:
+        active = context(focus)
+        if active and active[0] == "whatsapp.desktop":
+            pane = active[2]
+            handle = getattr(pane, "event_windowHandle", None) or pane.windowHandle
+            object_id = getattr(pane, "event_objectID", None)
+            child_id = getattr(pane, "event_childID", None) or identity(pane)
+            return (*active, (handle, -4 if object_id is None else object_id, child_id))
+    except (AttributeError, COMError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def desktop_sample(anchor, *, background=False):
+    try:
+        host, context_key, pane, locator = anchor
+        if background:
+            from NVDAObjects.IAccessible import getNVDAObjectFromEvent
+
+            try:
+                fresh = getNVDAObjectFromEvent(*locator) if all(item is not None for item in locator) else None
+                if fresh is not None and identity(fresh) == identity(pane):
+                    pane = fresh
+            except (COMError, OSError, RuntimeError, ValueError):
+                # Retain the existing IA2 pane when a fresh lookup is
+                # temporarily unavailable.
+                pass
+        return whatsapp(pane, ScanBudget(), (host, *context_key))
+    except (AttributeError, COMError, RuntimeError, ValueError):
+        return None
+
+
+def snapshot(focus):
+    try:
+        active = context(focus)
+        if active is None:
+            return None
+        host, context_key, main = active
+        adapter = chatgpt if host == "chatgpt.com" else whatsapp
+        result = adapter(main, ScanBudget(), (host, *context_key))
+        if result is None:
+            return None
+        return result
+    except (AttributeError, COMError, RuntimeError, ValueError):
+        # Controls may disappear between any two accessibility calls.
+        return None

@@ -520,6 +520,17 @@ class GridTests(unittest.TestCase):
         self.assertTrue(sample[1])
         self.assertEqual(sample[2], ("typing", ""))
 
+    def test_typing_preview_formats_and_media_controls(self):
+        for label in ("Ama Mensah typing…", "Ama Mensah 19:30 typing", "Ama Mensah 19:30 typing\u200e…"):
+            self.assertEqual(browser.chat_list_activity(label, "Ama Mensah"), ("typing", ""))
+        self.assertIsNone(browser.chat_list_activity("Ama Mensah 19:30 She enjoys typing", "Ama Mensah"))
+        for control, kind in (("Open animated sticker message", "sticker"), ("Play GIF message", "gif")):
+            self.assertEqual(browser.exposed_media("", [control], []), (kind, ""))
+        for emoji in ("🇬🇭", "1️⃣"):
+            row = bubble(emoji)
+            message = browser.grid_message(row, "emoji", browser.ScanBudget(), True)
+            self.assertEqual(message.text, emoji)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

@@ -353,7 +353,7 @@ MEDIA_LABEL = re.compile(r"^(?:(?P<sender>.+?)\s+)?(?P<kind>sticker|photo|image|
 # Media in unlabelled Desktop grid rows can be exposed only as a
 # button. The row may have neither a message text nor a timestamp.
 MEDIA_CONTROL = re.compile(
-    r"^(?:(?:open|view|show|play)\s+(?:(?:the|a|an)\s+)?)?(?:animated\s+)?(photo|image|picture|sticker|video|gif)"
+    r"^(?:(?:open|view|show|play)\s+(?:(?:the|a|an)\s+)?)?(?:animated\s+)?(photo|image|picture|sticker|video|gif)(?:\s+message)?"
     r"(?:\s*(?:[,.:]\s*)?[0-2]?\d:[0-5]\d(?:\s*[AP]M)?)?$",
     re.IGNORECASE,
 )
@@ -364,8 +364,8 @@ NAMED_MEDIA = re.compile(
     r"^(?:animated\s+)?(?P<kind>sticker|gif)\s+(?:from|by)\s+(?P<sender>.+?)(?:\s+[0-2]?\d:[0-5]\d)?$",
     re.IGNORECASE,
 )
-EMOJI_SYMBOL = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
-EMOJI_ONLY = re.compile(r"^[\s\u200d\ufe0f\U0001F300-\U0001FAFF\u2600-\u27BF]+$")
+EMOJI_SYMBOL = re.compile(r"[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\u20e3]")
+EMOJI_ONLY = re.compile(r"^[\s#*0-9\u200d\ufe0f\u20e3\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF]+$")
 
 
 def exposed_media(value, controls, text):
@@ -880,22 +880,28 @@ CHAT_LIST_TIMESTAMP = re.compile(r"\b(?:[0-2]?\d:[0-5]\d|yesterday)\b", re.IGNOR
 
 def chat_list_activity(preview, title):
     """Read a transient status for the open chat from its chat-list label."""
-    preview = " ".join(preview.split())
+    preview = " ".join(preview.translate(ACTIVITY_DIRECTION_MARKS).split())
+    title = " ".join(title.translate(ACTIVITY_DIRECTION_MARKS).split())
     preview = re.sub(r"^view status\s+", "", preview, flags=re.IGNORECASE)
     unread = UNREAD_PREFIX.fullmatch(preview)
     if unread:
         preview = unread[2]
     match = re.fullmatch(
-        r"(.+?)\s+(?:\d{1,2}:[0-5]\d(?:\s*[AP]M)?|yesterday)\s+(.+)",
+        rf"{re.escape(title)}\s+(?:(\d{{1,2}}:[0-5]\d(?:\s*[AP]M)?|yesterday)\s+)?(.+)",
         preview, re.IGNORECASE,
     )
-    if not match or match[1].casefold() != title.casefold():
+    if not match:
         return None
-    status = match[2]
-    # Ordinary message previews can say "typing". Status previews use dots
-    # and omit the sender/message delimiter used for text previews.
-    if ":" in status or not status.endswith(("…", "...")):
+    status = match[2].strip()
+    if ":" in status:
         return None
+    # A bare status is valid after the timestamp. An unpunctuated
+    # participant name needs the explicit "is typing" form.
+    if not status.endswith(("…", "...")):
+        if not match[1] or not re.fullmatch(
+            r"(?:(?:.+?)\s+(?:is|are)\s+)?(?:typing|recording audio)", status, re.IGNORECASE,
+        ):
+            return None
     return activity_from_text(status)
 
 
@@ -906,7 +912,7 @@ def desktop_chat_list_activity(pane, title):
     _, root = whatsapp_root(pane)
     if root is None:
         return None
-    budget = ScanBudget(0.045, 180)
+    budget = ScanBudget(0.075, 350)
     for node in budget.walk(root, skip=lambda item: same_node(item, pane)):
         if node.role != Role.TABLE or label(node).casefold() != "chat list":
             continue
@@ -1159,7 +1165,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 26", "build: 1.0.6 desktop-typing-poll"]
+    lines = ["Chat Media Access structure report 27", "build: 1.0.7 desktop-status-and-media"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")
@@ -1233,6 +1239,13 @@ def structure_report(focus, *, budget=None):
                              f"media={message.media_kind or '-'} text={mask(message.text)!r}")
             else:
                 lines.append("  read as: skipped")
+        if desktop:
+            if header is not None:
+                title, header_status = whatsapp_header(header, ScanBudget(0.20, 150))
+                preview_status = desktop_chat_list_activity(pane, title)
+                lines.append(f"typing diagnostics: title found={bool(title)}; "
+                             f"header={header_status[0] if header_status else 'none'}; "
+                             f"list preview={preview_status[0] if preview_status else 'none'}")
         status, _message = latest_message(focus)
         lines.append(f"newest message status: {status}")
     except (AttributeError, COMError, RuntimeError, ValueError) as error:

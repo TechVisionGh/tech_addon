@@ -454,6 +454,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 text_announcement=formatting.text_announcement,
                 outgoing_announcement=formatting.outgoing_announcement if settings["announceOutgoing"] else None,
                 continuity=title.casefold() if not assistant else "",
+                recent_incoming=browser.recent_message_time if active[0] == "whatsapp.desktop" else None,
                 recent_outgoing=browser.recent_outgoing_text
                 if not background and api.getFocusObject().role == browser.Role.EDITABLETEXT else None,
             )

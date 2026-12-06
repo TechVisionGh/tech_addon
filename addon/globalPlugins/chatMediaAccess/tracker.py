@@ -21,6 +21,7 @@ class Tracker:
         self.context = None
         self.known = ()
         self.previous_rows = ()
+        self.recent_tails = deque(maxlen=30)
         self.awaiting = set()
         self.continuity = ""
         self.pending = deque(maxlen=30)
@@ -35,6 +36,7 @@ class Tracker:
         self.context = context
         self.known = ()
         self.previous_rows = ()
+        self.recent_tails.clear()
         self.awaiting = set()
         self.continuity = ""
         self.pending.clear()
@@ -44,7 +46,7 @@ class Tracker:
         self.last_activity_at = 0.0
 
     def update(self, context, messages, now, *, assistant=False, generating=False,
-               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None, continuity="", recent_outgoing=None):
+               streaming=False, media_announcement=None, text_announcement=None, outgoing_announcement=None, continuity="", recent_outgoing=None, recent_incoming=None):
         keys = tuple(message.key for message in messages)
         changed_chat = bool(continuity and self.continuity and continuity != self.continuity)
         if context != self.context or changed_chat:
@@ -52,6 +54,8 @@ class Tracker:
             self.known = keys
             self.previous_rows = tuple(messages)
             self.continuity = continuity
+            if messages:
+                self.recent_tails.append((messages[-1].incoming, messages[-1].text))
             return
         if not keys:
             return
@@ -59,12 +63,24 @@ class Tracker:
         anchor = max((i for i, key in enumerate(keys) if key in old_keys), default=-1)
         if anchor < 0 and not assistant and continuity and continuity == self.continuity:
             anchor = self.text_anchor(messages)
+        same_chat = bool(continuity and continuity == self.continuity)
         self.continuity = continuity or self.continuity
         if anchor < 0:
             self.streams.clear()
             self.awaiting.clear()
             if self.known:
                 self.pending.clear()
+                tail = messages[-1]
+                if (not assistant and same_chat and len(messages) == 1
+                        and tail.incoming and recent_incoming and recent_incoming(tail)
+                        and (tail.incoming, tail.text) not in self.recent_tails
+                        and not any(row.incoming and row.text == tail.text for row in self.previous_rows)):
+                    if (tail.voice_note or tail.media_kind) and media_announcement:
+                        self.record(media_announcement(tail))
+                    else:
+                        text = text_announcement(tail.text) if text_announcement else tail.text
+                        if text:
+                            self.record(text)
                 # After an explicit send, WhatsApp can replace every
                 # accessible row and expose just the new outgoing tail.
                 if (not assistant and continuity and outgoing_announcement
@@ -97,6 +113,7 @@ class Tracker:
                 else:
                     self.awaiting.add(message.key)
         self.known = keys
+        self.recent_tails.append((messages[-1].incoming, messages[-1].text))
         self.previous_rows = tuple(messages)
         if not assistant:
             return

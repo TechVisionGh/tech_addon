@@ -452,6 +452,23 @@ class GridTests(unittest.TestCase):
         self.assertFalse(browser.recent_outgoing_text(browser.Message("in", "Incoming 19:12", True), now))
         self.assertEqual(list(tracker.history), ["You sent: New message"])
 
+    def test_replaced_incoming_tail_announces_once_for_same_chat(self):
+        from datetime import datetime
+
+        tracker = Tracker()
+        now = datetime(2026, 12, 6, 19, 12)
+        options = dict(continuity="group",
+                       recent_incoming=lambda row: browser.recent_message_time(row, now))
+        tracker.update("pane", [browser.Message("old", "Earlier 19:11", True)], 0, **options)
+        tracker.update("pane", [browser.Message("new", "Reply 19:12", True)], 1, **options)
+        tracker.update("pane", [browser.Message("same", "Reply 19:12", True)], 2, **options)
+        tracker.update("pane", [browser.Message("back", "Earlier 19:11", True)], 3, **options)
+        tracker.update("pane", [browser.Message("older", "Old history 18:45", True)], 4, **options)
+        self.assertEqual(list(tracker.history), ["Reply 19:12"])
+        tracker.update("pane", [browser.Message("other", "Other group 19:12", True)], 5,
+                       **dict(options, continuity="other group"))
+        self.assertFalse(tracker.history)
+
     def test_report_describes_rows_without_content(self):
         composer, _rows, _item = grid_chat()
         report = browser.structure_report(composer)

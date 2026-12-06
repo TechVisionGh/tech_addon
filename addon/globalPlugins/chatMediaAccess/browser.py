@@ -250,6 +250,10 @@ MESSAGE_TIME = re.compile(r"\b[0-2]?\d:[0-5]\d\b")
 def recent_outgoing_text(message, now=None):
     if message.incoming or message.voice_note or message.media_kind:
         return False
+    return recent_message_time(message, now)
+
+
+def recent_message_time(message, now=None):
     stamp = re.search(r"\b(\d{1,2}:[0-5]\d)(?:\s*([AP]M))?\s*$",
                       message.text, re.IGNORECASE)
     if stamp is None or not message.text[:stamp.start()].strip():
@@ -403,7 +407,7 @@ def node_activity(node):
     attrs = attributes(node)
     sources = [name, getattr(node, "value", "") or "",
                getattr(node, "description", "") or ""]
-    if attrs.get("live") or attrs.get("container-live") or attrs.get("xml-roles") == "status":
+    if attrs.get("live") or attrs.get("container-live") or attrs.get("xml-roles") == "status" or node.role == Role.STATICTEXT:
         text = getattr(node, "IAccessibleTextObject", None)
         if text is not None and 0 < text.nCharacters <= 160:
             sources.append(text.text(0, text.nCharacters) or "")
@@ -418,7 +422,7 @@ def node_activity(node):
 def desktop_activity_event(obj, anchor):
     try:
         pane = anchor[2]
-        if app_name(obj) not in DESKTOP_APPS or obj.windowHandle != pane.windowHandle:
+        if not is_desktop(obj):
             return None
         activity = node_activity(obj)
         if activity is None:
@@ -427,7 +431,7 @@ def desktop_activity_event(obj, anchor):
         for node in ancestors(obj):
             if attributes(node).get("tag") == "header":
                 in_header = True
-            if identity(node) == identity(pane):
+            if same_node(node, pane):
                 return activity if in_header else None
     except (AttributeError, COMError, OSError, RuntimeError, ValueError):
         pass
@@ -1076,7 +1080,7 @@ def media_attempt_report(focus, result):
 
 def structure_report(focus, *, budget=None):
     """Describe the chat's accessibility structure with all content masked."""
-    lines = ["Chat Media Access structure report 20", "build: 1.0.1 automatic-send-and-toggle"]
+    lines = ["Chat Media Access structure report 21", "build: 1.0.1 live-message-tail"]
     try:
         active = context(focus) or find_conversation(focus)
         lines.append(f"app: {app_name(focus)}  desktop: {is_desktop(focus)}  focus: {role_name(focus)}")

@@ -1,0 +1,36 @@
+name: Publish Chat Media Access
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: chat-media-access-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build
+        run: |
+          python3 -m unittest discover -s tests
+          python3 build.py
+      - name: Publish versioned add-on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'from build import ROOT, manifest_version; print(manifest_version(ROOT / "addon/manifest.ini"))')
+          tag="v$version"
+          asset="../ChatMediaAccess-$version.nvda-addon"
+          unzip -t "$asset"
+          sha256sum "$asset"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Version $version is already published."
+            exit 0
+          fi
+          gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Chat Media Access $version" --generate-notes

@@ -29,6 +29,30 @@ class TrackingTests(unittest.TestCase):
                                      Message("out", "My message")], 1)
         self.assertFalse(self.tracker.pending)
 
+    def test_returning_to_recent_rows_does_not_reannounce_them(self):
+        new = Message("new", "New message", True)
+        self.tracker.update("chat", [self.anchor, new], 1)
+        self.tracker.pending.clear()
+        old = Message("old", "Older message", True)
+        self.tracker.update("chat", [old], 2)
+        self.tracker.update("chat", [old, self.anchor, new], 3)
+        self.assertFalse(self.tracker.pending)
+        self.tracker.update("chat", [self.anchor, new, Message("next", "Next message", True)], 4)
+        self.assertEqual(list(self.tracker.pending), ["Next message"])
+
+    def test_scroll_with_partial_overlap_keeps_the_tail_anchor(self):
+        tail = Message("tail", "Tail", True)
+        self.tracker.update("chat", [self.anchor, tail], 1)
+        self.tracker.pending.clear()
+        self.tracker.update("chat", [self.anchor, Message("backfill", "Backfill", True)], 2)
+        self.tracker.update("chat", [tail, Message("fresh", "Fresh", True)], 3)
+        self.assertEqual(list(self.tracker.pending), ["Fresh"])
+
+    def test_duplicate_accessibility_rows_are_spoken_once_per_key(self):
+        row = Message("duplicate", "Just once", True)
+        self.tracker.update("chat", [self.anchor, row, row], 1)
+        self.assertEqual(list(self.tracker.pending), ["Just once"])
+
     def test_chat_change_clears_pending_and_history(self):
         self.tracker.update("chat", [self.anchor, Message("new", "Private", True)], 1)
         self.tracker.update("another", [Message("other", "History", True)], 2)

@@ -1,6 +1,6 @@
 """Chat tracking independent of Windows and NVDA."""
 
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 import re
 
@@ -17,9 +17,12 @@ class Message:
 
 
 class Tracker:
+    SEEN_LIMIT = 512
+
     def __init__(self):
         self.context = None
         self.known = ()
+        self.seen = OrderedDict()
         self.pending = deque(maxlen=30)
         self.history = deque(maxlen=30)
         self.streams = {}
@@ -29,6 +32,7 @@ class Tracker:
     def reset(self, context=None):
         self.context = context
         self.known = ()
+        self.seen.clear()
         self.pending.clear()
         self.history.clear()
         self.streams.clear()
@@ -41,25 +45,34 @@ class Tracker:
         if context != self.context:
             self.reset(context)
             self.known = keys
+            self._remember(keys)
             return
         if not keys:
             return
-        # Require a previous tail anchor. Rescans after reloads or large
-        # jumps silently establish a new baseline.
+        # A matching row from the middle of the old view isn't enough: a
+        # scroll or another virtualized view can attach historical rows there.
         old_keys = set(self.known)
-        anchor = max((i for i, key in enumerate(keys) if key in old_keys), default=-1)
+        tail = self.known[-1] if self.known else None
+        anchor = max((i for i, key in enumerate(keys) if key == tail), default=-1)
         if anchor < 0:
-            self.streams.clear()
+            if old_keys.isdisjoint(keys):
+                self.streams.clear()
+                self.known = keys  # disjoint view or reload: establish a quiet baseline
         else:
             for message in messages[anchor + 1:]:
-                if message.incoming and message.key not in old_keys:
-                    if assistant:
-                        self.streams[message.key] = ("", now, "", False)
-                    elif (message.voice_note or message.media_kind) and media_announcement is not None:
-                        self.record(media_announcement(message))
-                    elif message.text:
-                        self.record(message.text)
-        self.known = keys
+                if message.key in self.seen:
+                    continue
+                self._remember((message.key,))
+                if not message.incoming:
+                    continue
+                if assistant:
+                    self.streams[message.key] = ("", now, "", False)
+                elif (message.voice_note or message.media_kind) and media_announcement is not None:
+                    self.record(media_announcement(message))
+                elif message.text:
+                    self.record(message.text)
+            self.known = keys
+        self._remember(keys)
         if not assistant:
             return
 
@@ -87,6 +100,13 @@ class Tracker:
                         self.record(segment.strip())
                         spoken += segment
             self.streams[key] = (current, changed, spoken, finished)
+
+    def _remember(self, keys):
+        for key in keys:
+            self.seen[key] = None
+            self.seen.move_to_end(key)
+        while len(self.seen) > self.SEEN_LIMIT:
+            self.seen.popitem(last=False)
 
     def new_activity(self, activity, now):
         if activity is None:

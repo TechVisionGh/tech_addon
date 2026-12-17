@@ -30,6 +30,10 @@ Announcements read locally exposed accessibility information. Recent announcemen
 
 Published by **Tech Vision GH** under GPL-2.0-or-later. See [the license](addon/COPYING.txt). For help, use [GitHub Issues](https://github.com/TechVisionGh/tech_addon/issues).
 
+## 1.0.1
+
+Prevents recent WhatsApp messages from being reannounced when you scroll, filters duplicate accessibility rows, and preserves announcements waiting for a typing pause when focus moves within the same browser chat. Stops background monitoring of an old Desktop chat when the currently focused conversation cannot be verified.
+
 ## 1.0.0
 
 First stable release with Tech Vision GH branding. Includes message and chat-activity announcements, latest-message reading, a keyboard command menu, voice-note metadata, accessible transcript reading, and on-demand media descriptions.

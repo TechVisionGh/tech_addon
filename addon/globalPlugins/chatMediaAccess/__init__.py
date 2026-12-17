@@ -158,9 +158,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
     def event_gainFocus(self, obj, nextHandler):
         try:
             self.ready = False
-            if not browser.is_desktop(obj):
-                self.tracker.pending.clear()
-                self.tracker.streams.clear()
+            self.schedule_refresh()
         finally:
             nextHandler()
 
@@ -177,11 +175,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 activity = browser.desktop_activity_event(obj, self.desktop_anchor)
                 if activity is not None:
                     self.desktop_activity = (self.desktop_tracker.context, activity, monotonic())
-                if not self.refresh_queued:
-                    self.refresh_queued = True
-                    self.timer.Start(70)
+                self.schedule_refresh()
         finally:
             nextHandler()
+
+    def schedule_refresh(self):
+        if not self.menu_open and not self.refresh_queued:
+            self.refresh_queued = True
+            self.timer.Start(70)
 
     event_nameChange = queue_desktop_refresh
     event_valueChange = queue_desktop_refresh
@@ -209,6 +210,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             if sample is not None:
                 self.desktop_anchor = anchor
                 self.process(self.desktop_tracker, sample, settings, announce=announce)
+            else:
+                # Do not follow an old pane in the background once the focused
+                # conversation cannot be verified. Keep its tracking baseline
+                # so a temporary accessibility failure does not replay it.
+                self.desktop_anchor = None
+                self.desktop_activity = None
+                self.desktop_tracker.pending.clear()
             return
 
         self.current_tracker = self.tracker

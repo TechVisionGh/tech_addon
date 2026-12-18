@@ -28,7 +28,7 @@ Announcements read locally exposed accessibility information. Recent announcemen
 
 ## License and support
 
-Published by **Tech Vision GH** under GPL-2.0-or-later. See [the license](addon/COPYING.txt). For help, use [GitHub Issues](https://github.com/TechVisionGh/tech_addon/issues).
+Published by **Tech Vision GH** under GPL-2.0-or-later. See [the license](addon/COPYING.txt). For help, use [GitHub Issues](https://github.com/TechVisionGh/tech_addon/issues). Install it from the NVDA Add-on Store, or see commands and downloads on the [Chat Media Access page at techvisiongh.com](https://techvisiongh.com/downloads/chat-media-access). More from the publisher: [techvisiongh.com](https://techvisiongh.com).
 
 ## 1.0.1
 

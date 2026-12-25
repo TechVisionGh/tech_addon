@@ -30,6 +30,14 @@ Announcements read locally exposed accessibility information. Recent announcemen
 
 Published by **Tech Vision GH** under GPL-2.0-or-later. See [the license](addon/COPYING.txt). For help, use [GitHub Issues](https://github.com/TechVisionGh/tech_addon/issues). Install it from the NVDA Add-on Store, or see commands and downloads on the [Chat Media Access page at techvisiongh.com](https://techvisiongh.com/downloads/chat-media-access). More from the publisher: [techvisiongh.com](https://techvisiongh.com).
 
+## 1.0.10
+
+Fixes repeated and missed announcements introduced in 1.0.9: a message that appears twice in WhatsApp's accessibility tree is spoken once, scrolling back up no longer repeats messages you have already heard, and new messages that arrive after a scroll are announced.
+
+## 1.0.9
+
+Adds a keyboard-accessible session inbox for incoming messages in the current WhatsApp chat, announcements for messages you send, and better tracking when WhatsApp rebuilds the conversation view.
+
 ## 1.0.1
 
 Prevents recent WhatsApp messages from being reannounced when you scroll, filters duplicate accessibility rows, and preserves announcements waiting for a typing pause when focus moves within the same browser chat. Stops background monitoring of an old Desktop chat when the currently focused conversation cannot be verified.

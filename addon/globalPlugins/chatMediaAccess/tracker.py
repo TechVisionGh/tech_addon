@@ -1,6 +1,6 @@
 """Chat tracking independent of Windows and NVDA."""
 
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 import re
 
@@ -17,9 +17,13 @@ class Message:
 
 
 class Tracker:
+    # Keys already handled in this chat, so scrolling or a rebuilt view never repeats a message.
+    SEEN_LIMIT = 512
+
     def __init__(self):
         self.context = None
         self.known = ()
+        self.seen = OrderedDict()
         self.previous_rows = ()
         self.recent_tails = deque(maxlen=30)
         self.awaiting = set()
@@ -36,6 +40,7 @@ class Tracker:
     def reset(self, context=None):
         self.context = context
         self.known = ()
+        self.seen.clear()
         self.previous_rows = ()
         self.recent_tails.clear()
         self.awaiting = set()
@@ -54,6 +59,7 @@ class Tracker:
         if context != self.context or changed_chat:
             self.reset(context)
             self.known = keys
+            self._remember(keys)
             self.previous_rows = tuple(messages)
             self.continuity = continuity
             if messages:
@@ -62,11 +68,20 @@ class Tracker:
         if not keys:
             return
         old_keys = set(self.known)
-        anchor = max((i for i, key in enumerate(keys) if key in old_keys), default=-1)
+        # Only the last row of the previous view anchors new messages. A matching row
+        # from the middle is not enough: scrolling or a virtualized view can put
+        # older (backfilled) rows after it.
+        tail_key = self.known[-1] if self.known else None
+        anchor = max((i for i, key in enumerate(keys) if key == tail_key), default=-1)
         if anchor < 0 and not assistant and continuity and continuity == self.continuity:
             anchor = self.text_anchor(messages)
         same_chat = bool(continuity and continuity == self.continuity)
         self.continuity = continuity or self.continuity
+        if anchor < 0 and not old_keys.isdisjoint(keys):
+            # Partial overlap without the tail: a scroll. Stay quiet and keep the baseline,
+            # so the next view that shows the tail again announces only what follows it.
+            self._remember(keys)
+            return
         if anchor < 0:
             self.streams.clear()
             self.awaiting.clear()
@@ -94,8 +109,13 @@ class Tracker:
         else:
             waiting = self.awaiting.intersection(keys)
             self.awaiting.clear()
+            handled = set()
             for i, message in enumerate(messages):
-                if message.key not in waiting and (i <= anchor or message.key in old_keys):
+                # The same row can appear twice in the accessibility tree: speak it once.
+                if message.key in handled:
+                    continue
+                handled.add(message.key)
+                if message.key not in waiting and (i <= anchor or message.key in old_keys or message.key in self.seen):
                     continue
                 if not message.incoming:
                     if not assistant and outgoing_announcement:
@@ -115,6 +135,7 @@ class Tracker:
                 else:
                     self.awaiting.add(message.key)
         self.known = keys
+        self._remember(keys)
         self.recent_tails.append((messages[-1].incoming, messages[-1].text))
         self.previous_rows = tuple(messages)
         if not assistant:
@@ -144,6 +165,13 @@ class Tracker:
                         self.record(segment.strip())
                         spoken += segment
             self.streams[key] = (current, changed, spoken, finished)
+
+    def _remember(self, keys):
+        for key in keys:
+            self.seen[key] = None
+            self.seen.move_to_end(key)
+        while len(self.seen) > self.SEEN_LIMIT:
+            self.seen.popitem(last=False)
 
     def text_anchor(self, messages):
         # WhatsApp sometimes rebuilds the accessible row objects after a
